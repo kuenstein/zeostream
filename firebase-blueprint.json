@@ -1,0 +1,842 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user account state, permissions, and moderation cooldown timestamps.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 320 },
+        "publicProfileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "canReviewPlaybackReports": { "type": "boolean" },
+        "canModerateCommunity": { "type": "boolean" },
+        "isPremium": { "type": "boolean" },
+        "canRebrandAccount": { "type": "boolean" },
+        "adultContentEnabled": { "type": "boolean" },
+        "vidriftDownloadEnabled": { "type": "boolean" },
+        "rebrandExpiresAt": { "type": "string", "format": "date-time" },
+        "rebrandPlanId": { "type": "string", "maxLength": 24 },
+        "lastCommunityPostAt": { "type": "number" },
+        "lastCommunityReportAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "publicProfileId", "canReviewPlaybackReports", "canModerateCommunity", "createdAt", "updatedAt"]
+    },
+    "SavedTitle": {
+      "title": "SavedTitle",
+      "description": "An anime, movie, or TV series saved in a user's My List.",
+      "type": "object",
+      "properties": {
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series", "AI Dramas"] },
+        "externalId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "poster": { "type": "string", "maxLength": 1000 },
+        "backdrop": { "type": "string", "maxLength": 1000 },
+        "year": { "type": "string", "maxLength": 16 },
+        "synopsis": { "type": "string", "maxLength": 4000 },
+        "genres": { "type": "string", "maxLength": 400 },
+        "embedBase": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleId", "ownerId", "category", "externalId", "name", "createdAt"]
+    },
+    "WatchHistoryEntry": {
+      "title": "WatchHistoryEntry",
+      "description": "Tracks the user's most recently watched season and episode for a title.",
+      "type": "object",
+      "properties": {
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series", "AI Dramas"] },
+        "externalId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "poster": { "type": "string", "maxLength": 1000 },
+        "backdrop": { "type": "string", "maxLength": 1000 },
+        "year": { "type": "string", "maxLength": 16 },
+        "synopsis": { "type": "string", "maxLength": 4000 },
+        "genres": { "type": "string", "maxLength": 400 },
+        "embedBase": { "type": "string", "maxLength": 500 },
+        "season": { "type": "number" },
+        "episode": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleId", "ownerId", "category", "externalId", "name", "season", "episode", "updatedAt"]
+    },
+    "TitleCatalogItem": {
+      "title": "TitleCatalogItem",
+      "description": "Shared catalog metadata record for resolving title details and watch routes.",
+      "type": "object",
+      "properties": {
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series", "AI Dramas"] },
+        "externalId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "poster": { "type": "string", "maxLength": 1000 },
+        "backdrop": { "type": "string", "maxLength": 1000 },
+        "year": { "type": "string", "maxLength": 16 },
+        "synopsis": { "type": "string", "maxLength": 5000 },
+        "genres": { "type": "string", "maxLength": 400 },
+        "embedBase": { "type": "string", "maxLength": 500 },
+        "seasons": { "type": "number" },
+        "episodes": { "type": "number" },
+        "trailerYoutubeId": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleId", "category", "externalId", "name", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly addressable community profile isolated from PII.",
+      "type": "object",
+      "properties": {
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "bio": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 100000 },
+        "isPublic": { "type": "boolean" },
+        "isHidden": { "type": "boolean" },
+        "postingSuspended": { "type": "boolean" },
+        "moderationNote": { "type": "string", "maxLength": 1000 },
+        "cosmetics": {
+          "type": "object",
+          "properties": {
+            "nameColor": { "type": "string", "maxLength": 48 },
+            "avatarFrame": { "type": "string", "maxLength": 48 },
+            "profileEffect": { "type": "string", "maxLength": 48 },
+            "badge": { "type": "string", "maxLength": 48 },
+            "title": { "type": "string", "maxLength": 48 },
+            "profileTheme": { "type": "string", "maxLength": 48 }
+          },
+          "required": ["nameColor", "avatarFrame", "profileEffect", "badge", "title", "profileTheme"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["profileId", "ownerId", "displayName", "bio", "avatarUrl", "isPublic", "isHidden", "postingSuspended", "moderationNote", "createdAt", "updatedAt"]
+    },
+    "WatchPlaylist": {
+      "title": "WatchPlaylist",
+      "description": "User-created custom anime playlist.",
+      "type": "object",
+      "properties": {
+        "playlistId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 160 },
+        "archived": { "type": "boolean" },
+        "itemCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["playlistId", "ownerId", "name", "description", "archived", "itemCount", "createdAt", "updatedAt"]
+    },
+    "PlaylistItem": {
+      "title": "PlaylistItem",
+      "description": "A title stored inside a custom WatchPlaylist.",
+      "type": "object",
+      "properties": {
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series", "AI Dramas"] },
+        "externalId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "poster": { "type": "string", "maxLength": 1000 },
+        "backdrop": { "type": "string", "maxLength": 1000 },
+        "year": { "type": "string", "maxLength": 16 },
+        "genres": { "type": "string", "maxLength": 400 },
+        "embedBase": { "type": "string", "maxLength": 500 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleId", "ownerId", "category", "externalId", "name", "addedAt"]
+    },
+    "EpisodeComment": {
+      "title": "EpisodeComment",
+      "description": "Community comment on an episode or movie discussion thread.",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "discussionKey": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series", "AI Dramas"] },
+        "externalId": { "type": "number" },
+        "titleName": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "season": { "type": "number" },
+        "episode": { "type": "number" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorDisplayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 100000 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "spoiler": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "hidden", "deleted"] },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToAuthor": { "type": "string", "maxLength": 40 },
+        "moderationNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commentId", "discussionKey", "titleId", "category", "externalId", "titleName", "season", "episode", "authorId", "profileId", "authorDisplayName", "authorAvatarUrl", "body", "spoiler", "status", "replyToId", "replyToAuthor", "moderationNote", "createdAt", "updatedAt"]
+    },
+    "CommunityReport": {
+      "title": "CommunityReport",
+      "description": "Report filed by a user against a community comment or profile.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "commentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["New", "Reviewed"] },
+        "reviewNote": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "commentSnapshot": { "type": "string", "maxLength": 500 },
+        "reportedAuthorName": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reporterId", "commentId", "profileId", "reason", "details", "status", "reviewNote", "reviewedBy", "commentSnapshot", "reportedAuthorName", "createdAt", "updatedAt"]
+    },
+    "PlaybackReport": {
+      "title": "PlaybackReport",
+      "description": "Playback issue report submitted from the Watch player.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleName": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series", "AI Dramas"] },
+        "season": { "type": "number" },
+        "episode": { "type": "number" },
+        "provider": { "type": "string", "maxLength": 60 },
+        "issue": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "device": { "type": "string", "maxLength": 200 },
+        "pagePath": { "type": "string", "maxLength": 300 },
+        "environment": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["New", "Investigating", "Resolved"] },
+        "reviewNote": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reporterId", "titleId", "titleName", "category", "season", "episode", "provider", "issue", "details", "device", "pagePath", "environment", "status", "reviewNote", "reviewedBy", "createdAt", "updatedAt"]
+    },
+    "AppBrandingConfig": {
+      "title": "AppBrandingConfig",
+      "description": "Admin-managed global rebranding, theme palette, typography, server visibility, and announcement configuration.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "tagline": { "type": "string", "maxLength": 120 },
+        "logoMode": { "type": "string", "enum": ["wordmark", "image"] },
+        "logoUrl": { "type": "string", "maxLength": 100000 },
+        "emblemUrl": { "type": "string", "maxLength": 100000 },
+        "fontPreset": { "type": "string", "enum": ["modern", "editorial", "cinematic", "geometric", "mono", "poster", "mythic", "futura", "studiopop", "novel", "arcade", "magazine"] },
+        "bgCanvas": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "bgSurface": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "bgElevated": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "accentPrimary": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "accentCta": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "borderColor": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "textPrimary": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "enabledServers": { "type": "array" },
+        "defaultServer": { "type": "string", "enum": ["vidrift"] },
+        "serverLabels": { "type": "object" },
+        "heroBadgeText": { "type": "string", "maxLength": 40 },
+        "showHeroCarousel": { "type": "boolean" },
+        "showSupportSection": { "type": "boolean" },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementTitle": { "type": "string", "maxLength": 80 },
+        "announcementBody": { "type": "string", "maxLength": 300 },
+        "footerNote": { "type": "string", "maxLength": 200 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "appName", "tagline", "logoMode", "logoUrl", "emblemUrl", "fontPreset", "bgCanvas", "bgSurface", "bgElevated", "accentPrimary", "accentCta", "borderColor", "textPrimary", "enabledServers", "defaultServer", "serverLabels", "heroBadgeText", "showHeroCarousel", "showSupportSection", "announcementEnabled", "announcementTitle", "announcementBody", "footerNote", "updatedBy", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Users granted application Admin status by the App Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "RebrandPayment": {
+      "title": "RebrandPayment",
+      "description": "QR Ph payment submission verified by the App Admin for Account Rebranding or timed Global Brand Ownership.",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 320 },
+        "payerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "scope": { "type": "string", "enum": ["account", "global"] },
+        "planId": { "type": "string", "enum": ["premium", "account", "account_upgrade", "7d", "15d", "30d", "3m", "6m", "1y", "custom"] },
+        "durationDays": { "type": "number" },
+        "amountPhp": { "type": "number" },
+        "method": { "type": "string", "enum": ["GCash", "Maya", "Bank QR Ph", "Other QR Ph"] },
+        "referenceNumber": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["submitted", "verified", "revoked"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["paymentId", "userId", "userEmail", "payerName", "scope", "planId", "durationDays", "amountPhp", "method", "referenceNumber", "status", "reviewNote", "createdAt", "updatedAt"]
+    },
+    "GlobalBrandOwnership": {
+      "title": "GlobalBrandOwnership",
+      "description": "Timed lease tracking who currently owns the global platform branding and when it expires.",
+      "type": "object",
+      "properties": {
+        "ownershipId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "planId": { "type": "string", "enum": ["7d", "15d", "30d", "3m", "6m", "1y", "custom"] },
+        "durationDays": { "type": "number" },
+        "amountPhp": { "type": "number" },
+        "paymentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "expired", "revoked"] },
+        "startsAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownershipId", "ownerId", "ownerName", "planId", "durationDays", "amountPhp", "paymentId", "referenceNumber", "status", "startsAt", "expiresAt", "updatedAt"]
+    },
+    "RebrandPass": {
+      "title": "RebrandPass",
+      "description": "Legacy user Rebrand entitlement record.",
+      "type": "object",
+      "properties": {
+        "passId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "method": { "type": "string" },
+        "referenceNumber": { "type": "string", "maxLength": 64 },
+        "amountPhp": { "type": "number" },
+        "unlocked": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["passId", "ownerId", "paymentId", "method", "referenceNumber", "amountPhp", "unlocked", "status", "unlockedAt"]
+    },
+    "FollowRelation": {
+      "title": "FollowRelation",
+      "description": "Directed follow relationship between two users.",
+      "type": "object",
+      "properties": {
+        "followId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followId", "followerId", "followingId", "createdAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Community forum post for discussing movies, TV series, anime, reviews, and recommendations.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorDisplayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 100000 },
+        "mediaType": { "type": "string", "enum": ["All", "Anime", "Movies", "TV Series", "AI Dramas"] },
+        "category": { "type": "string", "enum": ["General Discussion", "Movies Discussion", "TV Series Discussion", "Anime Discussion", "AI Dramas Discussion", "Title Share", "Thoughts & Reviews", "Recommendations", "Edits & Clips", "Title Request", "Anime Share", "AMVs & Edits", "Anime Request"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "spoiler": { "type": "boolean" },
+        "pinned": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "hidden", "deleted"] },
+        "attachedTitleId": { "type": "string", "maxLength": 128 },
+        "attachedTitleName": { "type": "string", "maxLength": 250 },
+        "attachedTitleCategory": { "type": "string", "maxLength": 32 },
+        "attachedTitlePoster": { "type": "string", "maxLength": 1000 },
+        "attachedTitleYear": { "type": "string", "maxLength": 16 },
+        "imageUrl": { "type": "string", "maxLength": 200000 },
+        "likesCount": { "type": "number" },
+        "repliesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "profileId", "authorDisplayName", "authorAvatarUrl", "category", "title", "body", "spoiler", "pinned", "status", "attachedTitleId", "attachedTitleName", "attachedTitleCategory", "attachedTitlePoster", "attachedTitleYear", "imageUrl", "likesCount", "repliesCount", "createdAt", "updatedAt"]
+    },
+    "CommunityPostReply": {
+      "title": "CommunityPostReply",
+      "description": "Reply to a community forum post.",
+      "type": "object",
+      "properties": {
+        "replyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorDisplayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 100000 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "spoiler": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "hidden", "deleted"] },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToAuthor": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["replyId", "postId", "authorId", "profileId", "authorDisplayName", "authorAvatarUrl", "body", "spoiler", "status", "replyToId", "replyToAuthor", "createdAt", "updatedAt"]
+    },
+    "CommunityPostLike": {
+      "title": "CommunityPostLike",
+      "description": "Per-user like marker for a community post.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "postId", "createdAt"]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "Two-user direct message conversation metadata.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "lastMessageText": { "type": "string", "maxLength": 300 },
+        "lastSenderId": { "type": "string", "maxLength": 128 },
+        "unreadBy": { "type": "array" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "participantIds", "lastMessageText", "lastSenderId", "unreadBy", "lastMessageAt", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a two-user direct conversation.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "sharedTitleId": { "type": "string", "maxLength": 128 },
+        "sharedTitleName": { "type": "string", "maxLength": 250 },
+        "sharedTitleCategory": { "type": "string", "maxLength": 32 },
+        "sharedTitlePoster": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "conversationId", "participantIds", "senderId", "body", "sharedTitleId", "sharedTitleName", "sharedTitleCategory", "sharedTitlePoster", "createdAt"]
+    },
+    "CosmeticWallet": {
+      "title": "CosmeticWallet",
+      "description": "Per-user Bronze, Store Silver, Activity-Earned Silver, Zeo Currency balances, tracked active minutes, unlocked Store cosmetic IDs, Premium picks, and UTC active-days streak.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bronzeBalance": { "type": "number" },
+        "silverBalance": { "type": "number" },
+        "earnedSilverBalance": { "type": "number" },
+        "goldBalance": { "type": "number" },
+        "activeMinutes": { "type": "number" },
+        "lastActivityPingAt": { "type": "string", "format": "date-time" },
+        "lastWithdrawalId": { "type": "string", "maxLength": 128 },
+        "unlockedIds": { "type": "array" },
+        "basicPicks": {
+          "type": "object",
+          "properties": {
+            "nameColor": { "type": "string", "maxLength": 48 },
+            "avatarFrame": { "type": "string", "maxLength": 48 },
+            "profileEffect": { "type": "string", "maxLength": 48 },
+            "badge": { "type": "string", "maxLength": 48 },
+            "title": { "type": "string", "maxLength": 48 },
+            "profileTheme": { "type": "string", "maxLength": 48 }
+          },
+          "required": ["nameColor", "avatarFrame", "profileEffect", "badge", "title", "profileTheme"]
+        },
+        "lastClaimedId": { "type": "string", "maxLength": 48 },
+        "activeDays": { "type": "number" },
+        "lastActiveDay": { "type": "string", "minLength": 8, "maxLength": 16 },
+        "lastCheckInAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "silverBalance", "unlockedIds", "basicPicks", "lastClaimedId", "activeDays", "lastActiveDay", "lastCheckInAt", "createdAt", "updatedAt"]
+    },
+    "SilverTransaction": {
+      "title": "SilverTransaction",
+      "description": "Audit ledger for Silver top-ups, verified QR Ph Store packages, coin conversions, Zeo Currency conversions, and Store cosmetic purchases.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "actorRole": { "type": "string", "enum": ["owner", "moderator", "user"] },
+        "type": { "type": "string", "enum": ["topup", "purchase", "adjustment", "package", "bronze_convert", "gold_convert", "zeo_convert"] },
+        "amountSilver": { "type": "number" },
+        "cosmeticId": { "type": "string", "maxLength": 48 },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "targetUserId", "targetDisplayName", "actorId", "actorDisplayName", "actorRole", "type", "amountSilver", "cosmeticId", "note", "createdAt"]
+    },
+    "SilverPackageOrder": {
+      "title": "SilverPackageOrder",
+      "description": "QR Ph Silver package purchase receipt submitted by a user to support the app and receive Silver.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 320 },
+        "payerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "packageName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "silverAmount": { "type": "number" },
+        "amountPhp": { "type": "number" },
+        "method": { "type": "string", "enum": ["GCash", "Maya", "Bank QR Ph", "Other QR Ph"] },
+        "referenceNumber": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["submitted", "verified", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "userId", "userEmail", "payerName", "packageId", "packageName", "silverAmount", "amountPhp", "method", "referenceNumber", "status", "reviewNote", "createdAt", "updatedAt"]
+    },
+    "GoldWithdrawalRequest": {
+      "title": "GoldWithdrawalRequest",
+      "description": "Premium-only request to withdraw Gold Coins into real PHP cash (1 Gold = 5 PHP).",
+      "type": "object",
+      "properties": {
+        "withdrawalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "goldAmount": { "type": "number" },
+        "amountPhp": { "type": "number" },
+        "method": { "type": "string", "enum": ["GCash", "Maya", "Bank Transfer"] },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "accountNumber": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "paid", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["withdrawalId", "userId", "userEmail", "displayName", "goldAmount", "amountPhp", "method", "accountName", "accountNumber", "status", "reviewNote", "createdAt", "updatedAt"]
+    },
+    "StaffDirectoryEntry": {
+      "title": "StaffDirectoryEntry",
+      "description": "Publicly discoverable staff directory for App Owners and Moderators accepting Silver top-up chats.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "avatarUrl": { "type": "string", "maxLength": 100000 },
+        "role": { "type": "string", "enum": ["owner", "moderator"] },
+        "acceptsSilverTopup": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "avatarUrl", "role", "acceptsSilverTopup", "updatedAt"]
+    },
+    "CatalogCategoryVisibility": {
+      "title": "CatalogCategoryVisibility",
+      "description": "Global On/Off visibility toggles for Anime, TV Series, Movies, AI Dramas, Karaoke, Manga & Manhwa, and public guest streaming access managed strictly by the App Owner (18+ is strictly per-user account).",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "enum": ["categories"] },
+        "moviesEnabled": { "type": "boolean" },
+        "tvSeriesEnabled": { "type": "boolean" },
+        "animeEnabled": { "type": "boolean" },
+        "aiDramasEnabled": { "type": "boolean" },
+        "karaokeEnabled": { "type": "boolean" },
+        "mangaEnabled": { "type": "boolean" },
+        "pbbEnabled": { "type": "boolean" },
+        "adultEnabled": { "type": "boolean" },
+        "publicStreamingEnabled": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "moviesEnabled", "tvSeriesEnabled", "animeEnabled", "aiDramasEnabled", "updatedBy", "updatedAt"]
+    },
+    "WelcomeBannerConfig": {
+      "title": "WelcomeBannerConfig",
+      "description": "Homepage welcome and system announcement banner controlled strictly by the App Owner.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "enum": ["banner"] },
+        "enabled": { "type": "boolean" },
+        "badgeText": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "subtitle": { "type": "string", "maxLength": 300 },
+        "tone": { "type": "string", "enum": ["accent", "info", "warning"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "enabled", "badgeText", "title", "subtitle", "tone", "updatedBy", "updatedAt"]
+    },
+    "DeletedUserRecord": {
+      "title": "DeletedUserRecord",
+      "description": "Tombstone record created when the App Owner deletes a user account to block automatic re-provisioning until explicitly restored.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "deletedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "deletedBy", "reason", "deletedAt"]
+    },
+    "KaraokeLibrary": {
+      "title": "KaraokeLibrary",
+      "description": "Private user karaoke favorites, playback history, favorite genres, and recent search queries.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "favorites": { "type": "array", "maxItems": 80 },
+        "history": { "type": "array", "maxItems": 40 },
+        "favoriteGenres": { "type": "array", "maxItems": 14 },
+        "recentSearches": { "type": "array", "maxItems": 12 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "favorites", "history", "favoriteGenres", "recentSearches", "updatedAt"]
+    },
+    "MangaLibrary": {
+      "title": "MangaLibrary",
+      "description": "Private user manga & manhwa bookmarks, chapter/page reading history, reader preferences, and recent searches.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "favorites": { "type": "array", "maxItems": 100 },
+        "history": { "type": "array", "maxItems": 60 },
+        "readerModePreference": { "type": "string", "enum": ["auto", "vertical", "flip"] },
+        "fitMode": { "type": "string", "enum": ["width", "height"] },
+        "dataSaver": { "type": "boolean" },
+        "doublePageDesktop": { "type": "boolean" },
+        "recentSearches": { "type": "array", "maxItems": 12 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "favorites", "history", "readerModePreference", "fitMode", "dataSaver", "doublePageDesktop", "recentSearches", "updatedAt"]
+    },
+    "CustomAd": {
+      "title": "CustomAd",
+      "description": "Owner-managed custom floating, banner, and in-page promotional ad placements.",
+      "type": "object",
+      "properties": {
+        "adId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sponsorLabel": { "type": "string", "maxLength": 32 },
+        "body": { "type": "string", "maxLength": 240 },
+        "ctaLabel": { "type": "string", "maxLength": 32 },
+        "targetUrl": { "type": "string", "maxLength": 2000 },
+        "openInNewTab": { "type": "boolean" },
+        "imageUrl": { "type": "string", "maxLength": 200000 },
+        "placement": { "type": "string", "enum": ["floating_corner", "top_banner", "home_inline", "watch_sidebar", "footer_banner"] },
+        "floatingPosition": { "type": "string", "enum": ["bottom_right", "bottom_left", "top_right"] },
+        "targetPages": { "type": "string", "enum": ["all", "home", "watch", "community", "karaoke"] },
+        "themeTone": { "type": "string", "enum": ["accent", "slate", "warm", "emerald"] },
+        "accentColor": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "dismissible": { "type": "boolean" },
+        "hideForSubscribers": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "priority": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adId", "title", "sponsorLabel", "body", "ctaLabel", "targetUrl", "openInNewTab", "imageUrl", "placement", "floatingPosition", "targetPages", "themeTone", "accentColor", "dismissible", "hideForSubscribers", "enabled", "priority", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "AdultAccessRequest": {
+      "title": "AdultAccessRequest",
+      "description": "Per-user request submitted to the App Owner for enabling 18+ sensitive content access on a specific user account.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "confirmedAdultAge": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 200 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "confirmedAdultAge", "reason", "status", "reviewNote", "reviewedBy", "createdAt", "updatedAt"]
+    },
+    "SeasonalThemeConfig": {
+      "title": "SeasonalThemeConfig",
+      "description": "Owner-controlled global seasonal theme settings (Christmas Midnight Pine palette, background snowfall, and Christmas Day countdown bar).",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string" },
+        "christmasEnabled": { "type": "boolean" },
+        "snowfallEnabled": { "type": "boolean" },
+        "countdownEnabled": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "christmasEnabled", "snowfallEnabled", "countdownEnabled", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account documents containing email and role flags."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role grants managed by the App Admin."
+    },
+    "/users/{userId}/savedTitles/{titleId}": {
+      "schema": { "$ref": "#/entities/SavedTitle" },
+      "description": "User My List saved titles."
+    },
+    "/users/{userId}/watchHistory/{titleId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryEntry" },
+      "description": "User Watch History entries."
+    },
+    "/users/{userId}/karaokeLibrary/{docId}": {
+      "schema": { "$ref": "#/entities/KaraokeLibrary" },
+      "description": "Private user Karaoke favorites, recently played history, favorite genre shortcuts, and recent searches."
+    },
+    "/users/{userId}/mangaLibrary/{docId}": {
+      "schema": { "$ref": "#/entities/MangaLibrary" },
+      "description": "Private user Manga & Manhwa bookmarks, chapter/page reading history, reader preferences, and recent searches."
+    },
+    "/users/{userId}/rebrandPass/{passId}": {
+      "schema": { "$ref": "#/entities/RebrandPass" },
+      "description": "Legacy user Rebrand entitlement."
+    },
+    "/users/{userId}/rebrandSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppBrandingConfig" },
+      "description": "Account-locked personal rebranding configuration affecting only the signed-in user (unlocked via Zeo Coins in Zeo Store > Personal Branding or account rebrand entitlement)."
+    },
+    "/rebrandPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/RebrandPayment" },
+      "description": "QR Ph payment submissions for Account Rebranding or Global Brand Ownership."
+    },
+    "/globalBrandOwnership/{ownershipId}": {
+      "schema": { "$ref": "#/entities/GlobalBrandOwnership" },
+      "description": "Current timed Global Brand Ownership lease and expiration."
+    },
+    "/titles/{titleId}": {
+      "schema": { "$ref": "#/entities/TitleCatalogItem" },
+      "description": "Shared anime catalog metadata records."
+    },
+    "/publicProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Publicly readable community profiles without PII."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/FollowRelation" },
+      "description": "Follow relationships between users."
+    },
+    "/communityPosts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Authenticated-only community forum posts for discussing movies, TV series, anime, reviews, and media."
+    },
+    "/communityPosts/{postId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/CommunityPostReply" },
+      "description": "Replies on community forum posts."
+    },
+    "/communityPosts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/CommunityPostLike" },
+      "description": "Per-user likes on community forum posts."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/ChatConversation" },
+      "description": "Direct message conversation threads between two users."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Direct messages exchanged between two conversation participants."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/WatchPlaylist" },
+      "description": "User custom playlists."
+    },
+    "/playlists/{playlistId}/items/{titleId}": {
+      "schema": { "$ref": "#/entities/PlaylistItem" },
+      "description": "Titles saved inside a user playlist."
+    },
+    "/episodeComments/{commentId}": {
+      "schema": { "$ref": "#/entities/EpisodeComment" },
+      "description": "Episode and movie community discussion comments."
+    },
+    "/communityReports/{reportId}": {
+      "schema": { "$ref": "#/entities/CommunityReport" },
+      "description": "Community moderation reports."
+    },
+    "/playbackReports/{reportId}": {
+      "schema": { "$ref": "#/entities/PlaybackReport" },
+      "description": "Player issue reports for playback reviewers."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppBrandingConfig" },
+      "description": "Publicly readable global app branding and admin baseline configuration."
+    },
+    "/appConfig/categories": {
+      "schema": { "$ref": "#/entities/CatalogCategoryVisibility" },
+      "description": "Publicly readable On/Off catalog category visibility settings controlled strictly by the App Admin."
+    },
+    "/appConfig/banner": {
+      "schema": { "$ref": "#/entities/WelcomeBannerConfig" },
+      "description": "Publicly readable homepage Welcome Banner controlled strictly by the App Admin."
+    },
+    "/appConfig/seasonal": {
+      "schema": { "$ref": "#/entities/SeasonalThemeConfig" },
+      "description": "Publicly readable seasonal Christmas Theme switches controlled strictly by the App Admin."
+    },
+    "/cosmeticWallets/{userId}": {
+      "schema": { "$ref": "#/entities/CosmeticWallet" },
+      "description": "User Silver currency wallet, cosmetic unlocks, basic picks, and active-days streak."
+    },
+    "/silverTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/SilverTransaction" },
+      "description": "Silver top-up, package, conversion, and cosmetic purchase ledger entries."
+    },
+    "/silverPackageOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/SilverPackageOrder" },
+      "description": "QR Ph Silver package purchase receipts awaiting or completing App Owner verification."
+    },
+    "/goldWithdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/GoldWithdrawalRequest" },
+      "description": "Premium-only Gold Coin to PHP cashout requests."
+    },
+    "/staffDirectory/{uid}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryEntry" },
+      "description": "Active App Owners and Moderators accepting Silver top-up requests and plan inquiries in chat."
+    },
+    "/deletedUsers/{userId}": {
+      "schema": { "$ref": "#/entities/DeletedUserRecord" },
+      "description": "Deleted user tombstones managed strictly by the App Admin to prevent automatic re-provisioning."
+    },
+    "/customAds/{adId}": {
+      "schema": { "$ref": "#/entities/CustomAd" },
+      "description": "Owner-managed custom floating and banner advertisements rendered across app placements."
+    },
+    "/adultAccessRequests/{userId}": {
+      "schema": { "$ref": "#/entities/AdultAccessRequest" },
+      "description": "User-submitted requests for per-account 18+ access reviewed and granted strictly by the App Admin."
+    }
+  }
+}

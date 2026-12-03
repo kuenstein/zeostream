@@ -1,0 +1,847 @@
+@import "tailwindcss";
+
+:root {
+  --brand-font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --brand-font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+
+  --brand-canvas: #0B0A08;
+  --brand-canvas-rgb: 11, 10, 8;
+  --brand-surface: #15130F;
+  --brand-surface-rgb: 21, 19, 15;
+  --brand-elevated: #211D16;
+  --brand-elevated-rgb: 33, 29, 22;
+  --brand-border: #2E281E;
+  --brand-border-rgb: 46, 40, 30;
+  --brand-border-strong: #4A4030;
+  --brand-border-strong-rgb: 74, 64, 48;
+  --brand-accent: #FFB020;
+  --brand-accent-rgb: 255, 176, 32;
+  --brand-accent-hover: #FFC24D;
+  --brand-accent-hover-rgb: 255, 194, 77;
+  --brand-accent-contrast: #11131A;
+  --brand-accent-contrast-rgb: 17, 19, 26;
+  --brand-cta: #D9314F;
+  --brand-cta-rgb: 217, 49, 79;
+  --brand-cta-hover: #F34458;
+  --brand-cta-hover-rgb: 243, 68, 88;
+  --brand-cta-contrast: #FFFFFF;
+  --brand-cta-contrast-rgb: 255, 255, 255;
+  --brand-text: #FFFBEB;
+  --brand-text-rgb: 255, 251, 235;
+  --brand-text-secondary: #BBB3A3;
+  --brand-text-secondary-rgb: 187, 179, 163;
+  --brand-text-muted: #8C8577;
+  --brand-text-muted-rgb: 140, 133, 119;
+}
+
+@theme inline {
+  --font-display: var(--brand-font-display);
+  --font-sans: var(--brand-font-sans);
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: var(--brand-canvas);
+  --color-surface: var(--brand-surface);
+  --color-elevated: var(--brand-elevated);
+  --color-subtle: var(--brand-border);
+  --color-strong: var(--brand-border-strong);
+  --color-accent: var(--brand-accent);
+  --color-accent-hover: var(--brand-accent-hover);
+  --color-accent-contrast: var(--brand-accent-contrast);
+  --color-cta: var(--brand-cta);
+  --color-cta-hover: var(--brand-cta-hover);
+  --color-cta-contrast: var(--brand-cta-contrast);
+  --color-primary: var(--brand-text);
+  --color-secondary: var(--brand-text-secondary);
+  --color-muted: var(--brand-text-muted);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--brand-canvas);
+    color: var(--brand-text);
+    font-family: var(--brand-font-sans);
+    scroll-behavior: smooth;
+    overflow-x: hidden;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #root {
+    overflow-x: hidden;
+    overflow-x: clip;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--brand-font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Fallback for older Smart TV engines lacking dvh units (Chromium <108) */
+@supports not (height: 100dvh) {
+  .min-h-dvh {
+    min-height: 100vh !important;
+  }
+}
+
+/* Fallback for older Smart TV engines lacking CSS aspect-ratio (Chromium <88 / older WebKit) */
+@supports not (aspect-ratio: 1 / 1) {
+  .aspect-\[2\/3\] {
+    position: relative !important;
+    display: block;
+    width: 100%;
+    height: 0 !important;
+    padding-bottom: 150% !important;
+  }
+
+  .aspect-video,
+  .aspect-\[16\/9\] {
+    position: relative !important;
+    display: block;
+    width: 100%;
+    height: 0 !important;
+    padding-bottom: 56.25% !important;
+  }
+
+  .aspect-\[2\/3\] > .w-full.h-full,
+  .aspect-video > .w-full.h-full,
+  .aspect-\[16\/9\] > .w-full.h-full {
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+}
+
+/* Prevent automatic iOS Safari focus zoom on <16px inputs/selects/textareas */
+@media (max-width: 767px) {
+  @supports (-webkit-touch-callout: none) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+}
+
+/* Native mobile & narrow viewport compact ergonomics (scales rem-based text, icons, tabs & spacing proportionally) */
+@media (max-width: 639px) {
+  html {
+    font-size: 12.5px;
+  }
+
+  body {
+    font-size: 1rem;
+  }
+
+  /* Keep modal/sheet containers comfortably inside mobile viewports */
+  [role="dialog"] > * {
+    max-width: calc(100vw - 1.25rem);
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Custom subtle scrollbars for horizontal shelves and modals */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 340px;
+}
+
+/* Smart TV & short-landscape display compatibility (Tizen, webOS, Android TV, Fire TV, 540p/720p/1080p) */
+html[data-smart-tv="true"] .cv-auto,
+html[data-short-landscape="true"] .cv-auto {
+  content-visibility: visible !important;
+  contain-intrinsic-size: none !important;
+}
+
+html[data-smart-tv="true"] {
+  scroll-behavior: auto;
+}
+
+html[data-smart-tv="true"] header,
+html[data-short-landscape="true"] header {
+  position: relative !important;
+  top: auto !important;
+}
+
+html[data-smart-tv="true"] .backdrop-blur-md,
+html[data-smart-tv="true"] .backdrop-blur-sm {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-smart-tv="true"] header.bg-canvas\/90 {
+  background-color: var(--brand-canvas) !important;
+}
+
+/* Overscan safe horizontal breathing room on Smart TVs */
+html[data-smart-tv="true"] header > div,
+html[data-smart-tv="true"] main,
+html[data-smart-tv="true"] footer > div {
+  padding-left: max(1.5rem, 2.5vw) !important;
+  padding-right: max(1.5rem, 2.5vw) !important;
+}
+
+/* Clear D-Pad / remote focus ring visibility across Smart TVs & keyboard navigation */
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--brand-accent) !important;
+  outline-offset: 2px;
+}
+
+html[data-smart-tv="true"] button:focus,
+html[data-smart-tv="true"] a:focus,
+html[data-smart-tv="true"] input:focus,
+html[data-smart-tv="true"] select:focus,
+html[data-smart-tv="true"] textarea:focus,
+html[data-smart-tv="true"] [tabindex]:focus {
+  outline: 3px solid var(--brand-accent) !important;
+  outline-offset: 2px;
+}
+
+/* Profile Cosmetics Animations (Rebranded Accounts) */
+@keyframes cosmeticGradientShift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes cosmeticKanjiFall {
+  0% {
+    transform: translateY(-18%) scale(0.96);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.92;
+  }
+  85% {
+    opacity: 0.88;
+  }
+  100% {
+    transform: translateY(125%) scale(1.04);
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticRainDrop {
+  0% {
+    transform: translate3d(8px, -28%, 0) rotate(14deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(-18px, 140%, 0) rotate(14deg);
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticLightningFlash {
+  0%, 84%, 100% {
+    opacity: 0;
+  }
+  86% {
+    opacity: 0.28;
+  }
+  88% {
+    opacity: 0.04;
+  }
+  91% {
+    opacity: 0.36;
+  }
+  94% {
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticFlameRise {
+  0% {
+    transform: translateY(25%) scale(0.85);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(-115%) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticFloatDrift {
+  0% {
+    transform: translate3d(-6px, -16%, 0) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.92;
+  }
+  50% {
+    transform: translate3d(10px, 50%, 0) rotate(180deg);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(-8px, 122%, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticTwinkle {
+  0%, 100% {
+    transform: scale(0.65) rotate(0deg);
+    opacity: 0.28;
+  }
+  50% {
+    transform: scale(1.18) rotate(22deg);
+    opacity: 1;
+  }
+}
+
+@keyframes cosmeticShootingStar {
+  0% {
+    transform: translate3d(110%, -30%, 0) rotate(-24deg) scaleX(0.6);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  42% {
+    transform: translate3d(-120%, 110%, 0) rotate(-24deg) scaleX(1.25);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(-120%, 110%, 0) rotate(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticScanline {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(380%);
+  }
+}
+
+@keyframes cosmeticSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cosmeticWaveShift {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.cosmetic-gradient-text {
+  background-size: 220% 220%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: cosmeticGradientShift 5s ease infinite;
+}
+
+.cosmetic-animated-bg {
+  background-size: 220% 220%;
+  animation: cosmeticGradientShift 7s ease infinite;
+}
+
+.cosmetic-spin-slow {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: cosmeticSpinSlow 14s linear infinite;
+}
+
+@keyframes cosmeticSweepSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cosmeticAuraBreath {
+  0%, 100% {
+    transform: scale(0.94);
+    opacity: 0.42;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.92;
+  }
+}
+
+@keyframes cosmeticOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cosmeticZapFlash {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.96);
+  }
+  15% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  22% {
+    opacity: 0.25;
+    transform: scale(0.98);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  55% {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1.07);
+  }
+}
+
+@keyframes cosmeticFramePulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+}
+
+@keyframes cosmeticFrameFloat {
+  0%, 100% {
+    transform: translateY(2px);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translateY(-6px);
+    opacity: 1;
+  }
+}
+
+@keyframes cosmeticFrameRise {
+  0% {
+    transform: translateY(4px) scale(0.7);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(-13px) scale(1.12);
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticFrameTwinkle {
+  0%, 100% {
+    transform: scale(0.38) rotate(0deg);
+    opacity: 0.3;
+  }
+  50% {
+    transform: scale(1.36) rotate(45deg);
+    opacity: 1;
+  }
+}
+
+@keyframes cosmeticFrameWing {
+  0%, 100% {
+    transform: scale(1, 1) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.11, 0.91) rotate(-3deg);
+  }
+}
+
+@keyframes cosmeticFrameSway {
+  0%, 100% {
+    transform: rotate(-7deg);
+  }
+  50% {
+    transform: rotate(7deg);
+  }
+}
+
+.cosmetic-sweep-spin {
+  animation: cosmeticSweepSpin 3.4s linear infinite;
+}
+
+.cosmetic-aura-breath {
+  animation: cosmeticAuraBreath 2.4s ease-in-out infinite;
+}
+
+.cosmetic-orbit-cw {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: cosmeticOrbit 4.2s linear infinite;
+}
+
+.cosmetic-orbit-fast {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: cosmeticOrbit 2.5s linear infinite;
+}
+
+.cosmetic-orbit-ccw {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: cosmeticOrbit 6.5s linear infinite reverse;
+}
+
+.cosmetic-zap-flash {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticZapFlash 1.8s ease-in-out infinite;
+}
+
+.cosmetic-frame-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticFramePulse 2s ease-in-out infinite;
+}
+
+.cosmetic-frame-float {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticFrameFloat 2.2s ease-in-out infinite;
+}
+
+.cosmetic-frame-rise {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticFrameRise 2.3s ease-out infinite;
+}
+
+.cosmetic-frame-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticFrameTwinkle 1.8s ease-in-out infinite;
+}
+
+.cosmetic-frame-wing {
+  transform-box: view-box;
+  transform-origin: 50px 62px;
+  animation: cosmeticFrameWing 1.9s ease-in-out infinite;
+}
+
+.cosmetic-frame-sway {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticFrameSway 2.3s ease-in-out infinite;
+}
+
+@keyframes cosmeticPikaStride {
+  0%, 100% {
+    transform: translateY(0px) rotate(-2deg) scaleY(1);
+  }
+  25% {
+    transform: translateY(-2.4px) rotate(3deg) scaleY(1.06);
+  }
+  50% {
+    transform: translateY(0.5px) rotate(-1deg) scaleY(0.95);
+  }
+  75% {
+    transform: translateY(-2.1px) rotate(4deg) scaleY(1.05);
+  }
+}
+
+@keyframes cosmeticLightningStrike {
+  0%, 100% {
+    opacity: 0.14;
+    transform: scale(0.92);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  18% {
+    opacity: 0.2;
+    transform: scale(0.96);
+  }
+  24% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  38% {
+    opacity: 0.12;
+    transform: scale(0.92);
+  }
+  68% {
+    opacity: 0.95;
+    transform: scale(1.1);
+  }
+  75% {
+    opacity: 0.18;
+    transform: scale(0.95);
+  }
+}
+
+.cosmetic-pika-orbit {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: cosmeticOrbit 3.1s linear infinite;
+}
+
+.cosmetic-pika-stride {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticPikaStride 0.42s ease-in-out infinite;
+}
+
+.cosmetic-lightning-strike {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cosmeticLightningStrike 1.55s ease-in-out infinite;
+}
+
+@keyframes cosmeticThemePikaDash {
+  0% {
+    left: -24%;
+    opacity: 0;
+  }
+  7% {
+    opacity: 1;
+  }
+  91% {
+    opacity: 1;
+  }
+  100% {
+    left: 106%;
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticThemeSheen {
+  0% {
+    transform: translate3d(-130%, 0, 0) skewX(-24deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.75;
+  }
+  50% {
+    transform: translate3d(260%, 0, 0) skewX(-24deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(260%, 0, 0) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes cosmeticThemeStormGlow {
+  0%, 100% {
+    opacity: 0.32;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.04);
+  }
+}
+
+.cosmetic-theme-pika-dash {
+  animation: cosmeticThemePikaDash 4.4s linear infinite;
+}
+
+.cosmetic-theme-sheen {
+  animation: cosmeticThemeSheen 4.8s ease-in-out infinite;
+}
+
+.cosmetic-theme-storm-glow {
+  animation: cosmeticThemeStormGlow 2.8s ease-in-out infinite;
+}
+
+/* Welcome / Notice Moving Banner (Right to Left) */
+@keyframes bannerMarqueeRTL {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.banner-marquee-track {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  will-change: transform;
+  animation: bannerMarqueeRTL 28s linear infinite;
+}
+
+.banner-marquee-container:hover .banner-marquee-track,
+.banner-marquee-container:focus-within .banner-marquee-track {
+  animation-play-state: paused;
+}
+
+/* Christmas Seasonal Theme Utilities & Animations */
+@keyframes xmasBulbTwinkle {
+  0%, 100% {
+    opacity: 0.96;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes xmasSnowDrift {
+  0% {
+    transform: translate3d(0, -10%, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  85% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(10px, 115%, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes xmasHearthGlow {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.68;
+    transform: scale(1.03);
+  }
+}
+
+.xmas-bulb-twinkle {
+  animation: xmasBulbTwinkle 3.2s ease-in-out infinite;
+}
+
+.xmas-snow-drift {
+  animation: xmasSnowDrift 5.5s linear infinite;
+}
+
+.xmas-hearth-glow {
+  animation: xmasHearthGlow 3.6s ease-in-out infinite;
+}
+
+/* Frosted snow-cap rim on top edge of elevated cards & banners */
+html[data-christmas='true'] .xmas-frost-rim {
+  box-shadow:
+    inset 0 1px 0 rgba(250, 246, 238, 0.24),
+    inset 0 3px 10px -4px rgba(250, 246, 238, 0.14);
+}
+
+html[data-christmas='true'] .xmas-hero-frame {
+  border-color: rgba(245, 196, 81, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(250, 246, 238, 0.28),
+    0 18px 46px -18px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(200, 30, 58, 0.16);
+}
+
+/* Keep Smart TV mode crisp & static for low-CPU hardware */
+html[data-smart-tv='true'] .xmas-snowfall-canvas {
+  display: none !important;
+}
+
+html[data-smart-tv='true'] .xmas-bulb-twinkle,
+html[data-smart-tv='true'] .xmas-snow-drift,
+html[data-smart-tv='true'] .xmas-hearth-glow {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cosmetic-gradient-text,
+  .cosmetic-animated-bg,
+  .cosmetic-spin-slow,
+  .cosmetic-sweep-spin,
+  .cosmetic-aura-breath,
+  .cosmetic-orbit-cw,
+  .cosmetic-orbit-fast,
+  .cosmetic-orbit-ccw,
+  .cosmetic-zap-flash,
+  .cosmetic-frame-pulse,
+  .cosmetic-frame-float,
+  .cosmetic-frame-rise,
+  .cosmetic-frame-twinkle,
+  .cosmetic-frame-wing,
+  .cosmetic-frame-sway,
+  .cosmetic-pika-orbit,
+  .cosmetic-pika-stride,
+  .cosmetic-lightning-strike,
+  .cosmetic-theme-pika-dash,
+  .cosmetic-theme-sheen,
+  .cosmetic-theme-storm-glow,
+  .banner-marquee-track,
+  .watch-party-reaction-float,
+  .xmas-bulb-twinkle,
+  .xmas-snow-drift,
+  .xmas-hearth-glow,
+  [data-cosmetic-motion='true'] {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+

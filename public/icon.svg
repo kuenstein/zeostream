@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="zeoBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14141C" />
+      <stop offset="100%" stop-color="#09090D" />
+    </linearGradient>
+    <linearGradient id="zeoGold" x1="90" y1="100" x2="420" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFBE2E" />
+      <stop offset="55%" stop-color="#FFA000" />
+      <stop offset="100%" stop-color="#FF7A00" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#zeoBg)" />
+  <rect x="14" y="14" width="484" height="484" rx="98" stroke="#FFA000" stroke-opacity="0.28" stroke-width="6" />
+  <path
+    d="M132 108H418C436 108 446 128 435 143L276 322H396C414 322 423 343 411 357L386 388C380 396 371 400 361 400H94C76 400 66 380 77 365L236 186H112C94 186 85 165 97 151L120 120C126 112 135 108 132 108Z"
+    fill="url(#zeoGold)"
+  />
+  <path
+    d="M206 188C206 177.5 217.5 171 226.4 176.6L324.4 238.6C332.6 243.8 332.6 255.8 324.4 261L226.4 323C217.5 328.6 206 322.1 206 311.6V188Z"
+    fill="#09090D"
+  />
+</svg>

@@ -1,0 +1,965 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const UPSTREAM_WS_URL = 'wss://api.anichin.bio/ws';
+const UPSTREAM_HTTP_BASE = 'https://api.anichin.bio';
+const INITIAL_UPSTREAM_TOKEN = process.env.ANICHIN_API_KEY || 'TRIAL-ANICHIN-2026';
+const APP_OWNER_EMAIL = 'kuenstein@gmail.com';
+
+function loadFirebaseApiKey(): string {
+  if (process.env.FIREBASE_API_KEY) return process.env.FIREBASE_API_KEY;
+  if (process.env.VITE_FIREBASE_API_KEY) return process.env.VITE_FIREBASE_API_KEY;
+  const candidates = [
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+    path.join(__dirname, '..', 'firebase-applet-config.json'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { apiKey?: string };
+        if (parsed.apiKey) return parsed.apiKey;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return '';
+}
+
+const FIREBASE_API_KEY = loadFirebaseApiKey();
+
+const INTERNAL_CATALOGS = [
+  'dramabox',
+  'reelshort',
+  'dramawave',
+  'netshort',
+  'shortmax',
+  'goodshort',
+  'flickreels',
+  'freereels',
+  'stardusttv',
+  'idrama',
+  'dramanova',
+  'starshort',
+  'dramabite',
+  'melolo',
+  'moboreels',
+  'flareflow',
+];
+
+export interface CollectionConfig {
+  id: string;
+  label: string;
+  paginated?: boolean;
+}
+
+const PUBLIC_COLLECTIONS: CollectionConfig[] = [
+  { id: 'trending', label: 'Trending Now' },
+  { id: 'foryou', label: 'For You', paginated: true },
+  { id: 'top-ranked', label: 'Top Ranked' },
+  { id: 'recommended', label: 'Recommended' },
+  { id: 'new-releases', label: 'New Releases', paginated: true },
+  { id: 'romance', label: 'Romance', paginated: true },
+];
+
+const longIdRegistry = new Map<string, { src: string; rawId: string }>();
+
+function encodeSeriesId(src: string, rawId: string): string {
+  const idx = INTERNAL_CATALOGS.indexOf(src);
+  const prefix = idx >= 0 ? String(idx) : src;
+  const b64 = Buffer.from(`${prefix}:${rawId}`, 'utf8').toString('base64url');
+  const candidate = `zs_${b64}`;
+  if (candidate.length <= 120) {
+    return candidate;
+  }
+  const shortKey = `zs_ref_${Buffer.from(`${prefix}:${rawId}`).toString('hex').slice(0, 24)}`;
+  longIdRegistry.set(shortKey, { src, rawId });
+  return shortKey;
+}
+
+function decodeSeriesId(opaqueId: string): { src: string; rawId: string } | null {
+  if (longIdRegistry.has(opaqueId)) {
+    return longIdRegistry.get(opaqueId)!;
+  }
+  if (!opaqueId.startsWith('zs_')) return null;
+  try {
+    const raw = Buffer.from(opaqueId.slice(3), 'base64url').toString('utf8');
+    const sep = raw.indexOf(':');
+    if (sep < 0) return null;
+    const prefix = raw.slice(0, sep);
+    const rawId = raw.slice(sep + 1);
+    const idx = Number(prefix);
+    const src = !Number.isNaN(idx) && INTERNAL_CATALOGS[idx] ? INTERNAL_CATALOGS[idx] : prefix;
+    if (!INTERNAL_CATALOGS.includes(src) || !rawId) return null;
+    return { src, rawId };
+  } catch {
+    return null;
+  }
+}
+
+interface CacheEntry {
+  expiresAt: number;
+  value: unknown;
+}
+
+const responseCache = new Map<string, CacheEntry>();
+
+function getCached<T>(key: string): T | null {
+  const entry = responseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    responseCache.delete(key);
+    return null;
+  }
+  return entry.value as T;
+}
+
+function setCached(key: string, value: unknown, ttlMs = 45000) {
+  if (responseCache.size > 500) {
+    const firstKey = responseCache.keys().next().value;
+    if (firstKey) responseCache.delete(firstKey);
+  }
+  responseCache.set(key, { expiresAt: Date.now() + ttlMs, value });
+}
+
+interface VerifiedUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isOwner: boolean;
+}
+
+const verifiedTokenCache = new Map<string, { user: VerifiedUser; expiresAt: number }>();
+
+async function verifyFirebaseAuthHeader(authHeader: string | undefined): Promise<VerifiedUser | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || !FIREBASE_API_KEY) return null;
+
+  const cached = verifiedTokenCache.get(idToken);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.user;
+  }
+
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: { localId?: string; email?: string; emailVerified?: boolean }[];
+    };
+    const u = data.users?.[0];
+    if (!u?.localId) return null;
+    const email = (u.email || '').toLowerCase();
+    const emailVerified = Boolean(u.emailVerified);
+    const verifiedUser: VerifiedUser = {
+      uid: u.localId,
+      email,
+      emailVerified,
+      isOwner: email === APP_OWNER_EMAIL && emailVerified,
+    };
+    if (verifiedTokenCache.size > 300) {
+      const first = verifiedTokenCache.keys().next().value;
+      if (first) verifiedTokenCache.delete(first);
+    }
+    verifiedTokenCache.set(idToken, {
+      user: verifiedUser,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+    return verifiedUser;
+  } catch {
+    return null;
+  }
+}
+
+interface PendingReq {
+  resolve: (data: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+let currentTrialToken = INITIAL_UPSTREAM_TOKEN;
+
+async function refreshPublicTrialToken(): Promise<string | null> {
+  try {
+    const res = await fetch(`${UPSTREAM_HTTP_BASE}/docs`, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const match = html.match(/id=["']trialToken["'][^>]*>([^<]+)</i);
+    const nextToken = match?.[1]?.trim();
+    if (nextToken && nextToken !== currentTrialToken) {
+      currentTrialToken = nextToken;
+      return nextToken;
+    }
+    return nextToken || null;
+  } catch {
+    return null;
+  }
+}
+
+class UpstreamBridge {
+  private ws: WebSocket | null = null;
+  private isAuthed = false;
+  private connectingPromise: Promise<void> | null = null;
+  private reqCounter = 0;
+  private pending = new Map<string, PendingReq>();
+
+  private connectWithToken(token: string, allowTrialRefresh: boolean): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      try {
+        const socket = new WebSocket(UPSTREAM_WS_URL);
+        this.ws = socket;
+        this.isAuthed = false;
+
+        const connectTimeout = setTimeout(() => {
+          if (this.ws !== socket) return;
+          this.connectingPromise = null;
+          try {
+            socket.close();
+          } catch {
+            // ignore
+          }
+          reject(new Error('Catalog service connection timed out'));
+        }, 10000);
+
+        socket.addEventListener('open', () => {
+          if (this.ws !== socket) return;
+          socket.send(JSON.stringify({ type: 'auth', token }));
+        });
+
+        socket.addEventListener('message', async (event) => {
+          try {
+            const msg = JSON.parse(String(event.data));
+            if (msg.type === 'auth') {
+              clearTimeout(connectTimeout);
+              if (msg.error) {
+                if (this.ws === socket) {
+                  this.isAuthed = false;
+                  this.ws = null;
+                }
+                try {
+                  socket.close();
+                } catch {
+                  // ignore
+                }
+                if (allowTrialRefresh && token.startsWith('TRIAL-')) {
+                  const refreshed = await refreshPublicTrialToken();
+                  if (refreshed && refreshed !== token) {
+                    this.connectWithToken(refreshed, false).then(resolve, reject);
+                    return;
+                  }
+                }
+                this.connectingPromise = null;
+                reject(new Error('Catalog authentication failed'));
+                return;
+              }
+              if (this.ws === socket) {
+                this.isAuthed = true;
+                this.connectingPromise = null;
+              }
+              resolve();
+              return;
+            }
+            if (msg.type === 'ratelimit') return;
+            if (msg.id && this.pending.has(msg.id)) {
+              const p = this.pending.get(msg.id)!;
+              clearTimeout(p.timer);
+              this.pending.delete(msg.id);
+              p.resolve(msg);
+            }
+          } catch {
+            // ignore parse failure
+          }
+        });
+
+        socket.addEventListener('close', () => {
+          clearTimeout(connectTimeout);
+          if (this.ws !== socket) return;
+          this.isAuthed = false;
+          this.ws = null;
+          this.connectingPromise = null;
+          for (const [id, p] of this.pending.entries()) {
+            clearTimeout(p.timer);
+            p.reject(new Error('Catalog connection closed'));
+            this.pending.delete(id);
+          }
+        });
+
+        socket.addEventListener('error', () => {
+          clearTimeout(connectTimeout);
+          if (this.ws !== socket) return;
+          this.isAuthed = false;
+          this.connectingPromise = null;
+          reject(new Error('Catalog connection error'));
+        });
+      } catch (err) {
+        this.connectingPromise = null;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private ensureConnected(): Promise<void> {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthed) {
+      return Promise.resolve();
+    }
+    if (this.connectingPromise) {
+      return this.connectingPromise;
+    }
+
+    const activeToken = process.env.ANICHIN_API_KEY || currentTrialToken;
+    const isTrialMode = !process.env.ANICHIN_API_KEY || process.env.ANICHIN_API_KEY.startsWith('TRIAL-');
+    this.connectingPromise = this.connectWithToken(activeToken, isTrialMode);
+    return this.connectingPromise;
+  }
+
+  async execute(source: string, apiPath: string, params: Record<string, string> = {}) {
+    await this.ensureConnected();
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error('Catalog service unavailable');
+    }
+
+    const id = `req_${++this.reqCounter}`;
+    return new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('Catalog request timed out'));
+      }, 20000);
+
+      this.pending.set(id, { resolve, reject, timer });
+      this.ws!.send(
+        JSON.stringify({
+          id,
+          action: 'execute',
+          source,
+          path: apiPath,
+          params,
+        })
+      );
+    });
+  }
+}
+
+const upstreamBridge = new UpstreamBridge();
+
+async function fetchUpstream(
+  source: string,
+  apiPath: string,
+  params: Record<string, string> = {},
+  ttlMs = 45000
+): Promise<any> {
+  const qs = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== '')
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+    .join('&');
+  const cacheKey = `${source}/${apiPath}?${qs}`;
+  const cached = getCached<any>(cacheKey);
+  if (cached) return cached;
+
+  const customKey = process.env.ANICHIN_API_KEY;
+  if (customKey && !customKey.startsWith('TRIAL-')) {
+    try {
+      const url = `${UPSTREAM_HTTP_BASE}/${source}/${apiPath}${qs ? `?${qs}` : ''}`;
+      const res = await fetch(url, {
+        headers: {
+          'X-API-Key': customKey,
+          'User-Agent': 'Mozilla/5.0',
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setCached(cacheKey, json, ttlMs);
+        return json;
+      }
+    } catch {
+      // Fallback to WS bridge
+    }
+  }
+
+  const msg = await upstreamBridge.execute(source, apiPath, params);
+  if (msg.error || (msg.status && msg.status >= 400)) {
+    const err = new Error('Requested content is currently unavailable');
+    (err as any).statusCode = msg.status || 502;
+    throw err;
+  }
+
+  const payload = msg.data ?? msg;
+  setCached(cacheKey, payload, ttlMs);
+  return payload;
+}
+
+function asString(val: unknown, fallback = ''): string {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number') return String(val);
+  return fallback;
+}
+
+function asNumber(val: unknown, fallback = 0): number {
+  if (typeof val === 'number' && !Number.isNaN(val)) return val;
+  if (typeof val === 'string') {
+    const parsed = parseInt(val, 10);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function normalizeDramaItem(raw: any, internalSource: string) {
+  const rawId = asString(raw.dramaId || raw.id || raw.bookId || raw.shortPlayId || raw.seriesId);
+  const title = asString(raw.title || raw.name || raw.bookName || raw.shortPlayName, 'Untitled Series');
+  const cover = asString(raw.cover || raw.posterImg || raw.coverWap || raw.verticalCover || raw.image || raw.thumb);
+  const description = asString(raw.description || raw.synopsis || raw.intro || raw.summary);
+  const totalEpisodes = asNumber(
+    raw.totalEpisodes ?? raw.episodesCount ?? (Array.isArray(raw.episodes) ? raw.episodes.length : raw.episodes),
+    0
+  );
+  const completedRaw = raw.isCompleted ?? raw.completed ?? raw.status;
+  const isCompleted = completedRaw === '1' || completedRaw === 1 || completedRaw === true || completedRaw === 'completed';
+  const language = asString(raw.defaultLanguage || raw.language || raw.lang || 'en');
+  const categories = Array.isArray(raw.categoryNames)
+    ? raw.categoryNames.filter((x: unknown) => typeof x === 'string' && x.trim())
+    : Array.isArray(raw.tags)
+      ? raw.tags.filter((x: unknown) => typeof x === 'string' && x.trim())
+      : [];
+
+  return {
+    id: rawId ? encodeSeriesId(internalSource, rawId) : '',
+    title,
+    cover,
+    description,
+    totalEpisodes,
+    isCompleted,
+    language,
+    categories,
+  };
+}
+
+function extractItemsArray(payload: any): { items: any[]; hasMore: boolean } {
+  if (!payload) return { items: [], hasMore: false };
+  if (Array.isArray(payload)) return { items: payload, hasMore: false };
+  if (Array.isArray(payload.items)) {
+    return { items: payload.items, hasMore: Boolean(payload.hasMore) };
+  }
+  if (payload.data) {
+    if (Array.isArray(payload.data)) return { items: payload.data, hasMore: Boolean(payload.hasMore) };
+    if (Array.isArray(payload.data.items)) {
+      return { items: payload.data.items, hasMore: Boolean(payload.data.hasMore ?? payload.hasMore) };
+    }
+    if (Array.isArray(payload.data.list)) {
+      return { items: payload.data.list, hasMore: Boolean(payload.data.hasMore ?? payload.hasMore) };
+    }
+  }
+  if (Array.isArray(payload.list)) {
+    return { items: payload.list, hasMore: Boolean(payload.hasMore) };
+  }
+  return { items: [], hasMore: false };
+}
+
+function resolveMediaUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) return rawUrl;
+  if (rawUrl.startsWith('/')) return `${UPSTREAM_HTTP_BASE}${rawUrl}`;
+  return rawUrl;
+}
+
+function normalizeEpisodePlayback(payload: any, fallbackEp: number) {
+  const root = payload?.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : payload;
+  const number = asNumber(root?.episodeNumber ?? root?.number ?? root?.ep, fallbackEp);
+  const locked = Boolean(root?.locked ?? root?.isLocked);
+  const primaryUrl = resolveMediaUrl(
+    asString(root?.videoUrl || root?.playUrl || root?.url || root?.streamUrl || root?.hlsUrl || root?.mp4Url)
+  );
+
+  const qualities: { label: string; url: string; isDefault?: boolean }[] = [];
+  const rawQualityArr = Array.isArray(root?.qualityList)
+    ? root.qualityList
+    : Array.isArray(root?.qualities)
+      ? root.qualities
+      : null;
+
+  if (rawQualityArr) {
+    for (const q of rawQualityArr) {
+      const qUrl = resolveMediaUrl(asString(q?.url || q?.videoUrl || q?.playUrl));
+      const qLabel = asString(q?.quality || q?.label || q?.resolution || q?.name, 'HD');
+      if (qUrl) {
+        qualities.push({ label: qLabel, url: qUrl, isDefault: Boolean(q?.isDefault) });
+      }
+    }
+  } else if (root?.qualities && typeof root.qualities === 'object') {
+    for (const [k, v] of Object.entries(root.qualities)) {
+      if (typeof v === 'string') {
+        const resolved = resolveMediaUrl(v);
+        if (resolved) qualities.push({ label: k.toUpperCase(), url: resolved });
+      }
+    }
+  }
+
+  if (primaryUrl && !qualities.some((q) => q.url === primaryUrl)) {
+    qualities.unshift({ label: 'Auto', url: primaryUrl });
+  }
+
+  const defaultQuality = qualities.find((q) => q.isDefault) || qualities[0];
+
+  const subtitles: { lang: string; label: string; url: string }[] = [];
+  const rawSubs = root?.subtitles || root?.tracks || root?.captions;
+  if (Array.isArray(rawSubs)) {
+    for (const s of rawSubs) {
+      const sUrl = resolveMediaUrl(asString(s?.url || s?.src || s?.file));
+      const sLang = asString(s?.lang || s?.language || s?.srclang || 'en');
+      const sLabel = asString(s?.label || s?.name || sLang.toUpperCase());
+      if (sUrl) subtitles.push({ lang: sLang, label: sLabel, url: sUrl });
+    }
+  }
+
+  return {
+    number,
+    locked,
+    videoUrl: defaultQuality?.url || primaryUrl || '',
+    qualities: qualities.map(({ label, url }) => ({ label, url })),
+    subtitles,
+  };
+}
+
+function interleaveArrays<T>(lists: T[][]): T[] {
+  const out: T[] = [];
+  const maxLen = lists.reduce((m, l) => Math.max(m, l.length), 0);
+  for (let i = 0; i < maxLen; i++) {
+    for (const list of lists) {
+      if (i < list.length) out.push(list[i]);
+    }
+  }
+  return out;
+}
+
+async function fetchCollectionFeed(collectionId: string, page: number, lang: string) {
+  const paramsBase: Record<string, string> = {};
+  if (lang) paramsBase.lang = lang;
+
+  let targets: { src: string; path: string; paginated?: boolean }[] = [];
+  if (collectionId === 'trending') {
+    targets = [
+      { src: 'dramabox', path: 'trending' },
+      { src: 'reelshort', path: 'trending' },
+      { src: 'dramawave', path: 'trending' },
+      { src: 'netshort', path: 'trending' },
+    ];
+  } else if (collectionId === 'foryou') {
+    targets = [
+      { src: 'dramabox', path: 'foryou', paginated: true },
+      { src: 'reelshort', path: 'foryou', paginated: true },
+      { src: 'dramawave', path: 'foryou', paginated: true },
+    ];
+  } else if (collectionId === 'top-ranked') {
+    targets = [
+      { src: 'dramabox', path: 'hotrank' },
+      { src: 'flickreels', path: 'hotrank' },
+      { src: 'freereels', path: 'hotrank' },
+    ];
+  } else if (collectionId === 'recommended') {
+    targets = [
+      { src: 'dramabox', path: 'recommended' },
+      { src: 'dramawave', path: 'recommended' },
+      { src: 'netshort', path: 'recommended' },
+    ];
+  } else if (collectionId === 'new-releases') {
+    targets = [
+      { src: 'dramanova', path: 'new', paginated: true },
+      { src: 'starshort', path: 'latest', paginated: true },
+      { src: 'melolo', path: 'latest', paginated: true },
+    ];
+  } else if (collectionId === 'romance') {
+    targets = [
+      { src: 'dramanova', path: 'romance', paginated: true },
+      { src: 'dramawave', path: 'homepage' },
+      { src: 'goodshort', path: 'homepage' },
+    ];
+  } else {
+    targets = [{ src: 'dramabox', path: 'trending' }];
+  }
+
+  const results = await Promise.allSettled(
+    targets.map(async (t) => {
+      const params = { ...paramsBase };
+      if (t.paginated || page > 1) params.page = String(page);
+      const raw = await fetchUpstream(t.src, t.path, params, 45000);
+      const { items, hasMore } = extractItemsArray(raw);
+      return {
+        hasMore,
+        items: items.map((item) => normalizeDramaItem(item, t.src)).filter((d) => d.id && d.title),
+      };
+    })
+  );
+
+  const lists: ReturnType<typeof normalizeDramaItem>[][] = [];
+  let anyHasMore = false;
+  for (const r of results) {
+    if (r.status === 'fulfilled' && r.value.items.length > 0) {
+      lists.push(r.value.items);
+      if (r.value.hasMore) anyHasMore = true;
+    }
+  }
+
+  const merged = interleaveArrays(lists);
+  const seenTitles = new Set<string>();
+  const deduped = merged.filter((item) => {
+    const key = item.title.toLowerCase();
+    if (seenTitles.has(key)) return false;
+    seenTitles.add(key);
+    return true;
+  });
+
+  return {
+    items: deduped,
+    hasMore: anyHasMore || collectionId === 'foryou' || collectionId === 'new-releases' || collectionId === 'romance',
+  };
+}
+
+function sanitizeFilename(input: string): string {
+  return input
+    .replace(/[^a-zA-Z0-9 _.-]/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .slice(0, 80) || 'ZeoStream_Episode';
+}
+
+async function resolveHlsSegmentUrls(playlistUrl: string): Promise<string[]> {
+  const res = await fetch(playlistUrl, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error('Failed to load HLS playlist');
+  const text = await res.text();
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+  // If master playlist, follow the first/highest-bandwidth variant
+  const streamInfIndices: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith('#EXT-X-STREAM-INF')) {
+      streamInfIndices.push(i);
+    }
+  }
+  if (streamInfIndices.length > 0) {
+    let bestUrl = '';
+    let bestBw = -1;
+    for (const idx of streamInfIndices) {
+      const bwMatch = lines[idx].match(/BANDWIDTH=(\d+)/);
+      const bw = bwMatch ? Number(bwMatch[1]) : 0;
+      const nextLine = lines[idx + 1];
+      if (nextLine && !nextLine.startsWith('#') && bw >= bestBw) {
+        bestBw = bw;
+        bestUrl = new URL(nextLine, playlistUrl).toString();
+      }
+    }
+    if (bestUrl) {
+      return resolveHlsSegmentUrls(bestUrl);
+    }
+  }
+
+  const segments: string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith('#')) {
+      segments.push(new URL(line, playlistUrl).toString());
+    }
+  }
+  return segments;
+}
+
+export function createApiApp() {
+  const app = express();
+  app.use(express.json());
+
+  app.get('/api/catalog/collections', (_req, res) => {
+    res.json({ collections: PUBLIC_COLLECTIONS });
+  });
+
+  app.get('/api/catalog/feed', async (req, res) => {
+    try {
+      const collection = asString(req.query.collection, 'trending');
+      const page = Math.max(1, asNumber(req.query.page, 1));
+      const lang = asString(req.query.lang, 'en');
+
+      const { items, hasMore } = await fetchCollectionFeed(collection, page, lang);
+      res.json({
+        collection,
+        lang,
+        page,
+        hasMore,
+        items,
+      });
+    } catch {
+      res.status(502).json({
+        error: 'Unable to load ZeoStream catalog right now.',
+      });
+    }
+  });
+
+  app.get('/api/catalog/search', async (req, res) => {
+    try {
+      const query = asString(req.query.query);
+      const lang = asString(req.query.lang, 'en');
+
+      if (!query) {
+        res.status(400).json({ error: 'Search query is required' });
+        return;
+      }
+
+      const searchTargets = ['dramabox', 'reelshort', 'dramawave', 'netshort', 'shortmax'];
+      const results = await Promise.allSettled(
+        searchTargets.map(async (src) => {
+          const raw = await fetchUpstream(src, 'search', { query, lang }, 60000);
+          const { items } = extractItemsArray(raw);
+          return items.map((item) => normalizeDramaItem(item, src)).filter((d) => d.id);
+        })
+      );
+
+      const lists: ReturnType<typeof normalizeDramaItem>[][] = [];
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value.length > 0) {
+          lists.push(r.value);
+        }
+      }
+
+      const merged = interleaveArrays(lists);
+      res.json({ query, items: merged });
+    } catch {
+      res.status(502).json({
+        error: 'Search request failed. Please try again.',
+      });
+    }
+  });
+
+  app.get('/api/catalog/series', async (req, res) => {
+    try {
+      const id = asString(req.query.id);
+      const lang = asString(req.query.lang, 'en');
+
+      const decoded = decodeSeriesId(id);
+      if (!decoded) {
+        res.status(400).json({ error: 'Invalid series identifier' });
+        return;
+      }
+
+      const raw = await fetchUpstream(decoded.src, 'detail', { id: decoded.rawId, lang }, 60000);
+      const detailNode = raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : raw;
+      const summary = normalizeDramaItem({ ...detailNode, id: decoded.rawId }, decoded.src);
+
+      const rawEpisodes = Array.isArray(detailNode?.episodes)
+        ? detailNode.episodes
+        : Array.isArray(detailNode?.chapters)
+          ? detailNode.chapters
+          : Array.isArray(detailNode?.list)
+            ? detailNode.list
+            : [];
+
+      const episodes = rawEpisodes.map((ep: any, idx: number) => ({
+        number: asNumber(ep.episodeNumber ?? ep.number ?? ep.ep ?? ep.chapterIndex, idx + 1),
+        title: asString(ep.episodeTitle || ep.title || ep.name, `Episode ${idx + 1}`),
+        locked: Boolean(ep.locked ?? ep.isLocked ?? ep.vip),
+      }));
+
+      if (episodes.length === 0 && summary.totalEpisodes > 0) {
+        for (let i = 1; i <= summary.totalEpisodes; i++) {
+          episodes.push({ number: i, title: `Episode ${i}`, locked: false });
+        }
+      }
+
+      res.json({
+        ...summary,
+        id,
+        totalEpisodes: summary.totalEpisodes || episodes.length,
+        episodes,
+      });
+    } catch {
+      res.status(502).json({
+        error: 'Failed to load series details.',
+      });
+    }
+  });
+
+  app.get('/api/catalog/stream', async (req, res) => {
+    try {
+      const verifiedUser = await verifyFirebaseAuthHeader(req.headers.authorization);
+      if (!verifiedUser) {
+        res.status(401).json({
+          error: 'Sign in required to stream videos on ZeoStream.',
+        });
+        return;
+      }
+
+      const id = asString(req.query.id);
+      const ep = asString(req.query.ep, '1');
+      const lang = asString(req.query.lang, 'en');
+
+      const decoded = decodeSeriesId(id);
+      if (!decoded) {
+        res.status(400).json({ error: 'Invalid series identifier' });
+        return;
+      }
+
+      const raw = await fetchUpstream(decoded.src, 'episode', { id: decoded.rawId, ep, lang }, 30000);
+      const playback = normalizeEpisodePlayback(raw, Number(ep) || 1);
+      res.json(playback);
+    } catch {
+      res.status(502).json({
+        error: 'Unable to resolve video stream for this episode.',
+      });
+    }
+  });
+
+  // App-owner-only episode download endpoint
+  app.get('/api/catalog/download', async (req, res) => {
+    try {
+      const verifiedUser = await verifyFirebaseAuthHeader(req.headers.authorization);
+      if (!verifiedUser) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!verifiedUser.isOwner) {
+        res.status(403).json({ error: 'Episode downloads are restricted to the app owner.' });
+        return;
+      }
+
+      const id = asString(req.query.id);
+      const ep = asString(req.query.ep, '1');
+      const lang = asString(req.query.lang, 'en');
+      const title = asString(req.query.title, 'ZeoStream_Series');
+      const preferredUrl = asString(req.query.url);
+
+      const decoded = decodeSeriesId(id);
+      if (!decoded) {
+        res.status(400).json({ error: 'Invalid series identifier' });
+        return;
+      }
+
+      const raw = await fetchUpstream(decoded.src, 'episode', { id: decoded.rawId, ep, lang }, 30000);
+      const playback = normalizeEpisodePlayback(raw, Number(ep) || 1);
+      const matchingQuality = playback.qualities.find((q) => q.url === preferredUrl);
+      const targetUrl = matchingQuality?.url || playback.videoUrl;
+
+      if (!targetUrl) {
+        res.status(404).json({ error: 'No downloadable stream found for this episode.' });
+        return;
+      }
+
+      const baseName = `${sanitizeFilename(title)}_Ep_${String(Number(ep) || 1).padStart(2, '0')}`;
+
+      if (targetUrl.includes('.m3u8')) {
+        const segmentUrls = await resolveHlsSegmentUrls(targetUrl);
+        if (segmentUrls.length === 0) {
+          res.status(404).json({ error: 'No video segments found in stream.' });
+          return;
+        }
+        res.setHeader('Content-Type', 'video/mp2t');
+        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.ts"`);
+        res.setHeader('X-File-Ext', 'ts');
+
+        for (const segUrl of segmentUrls) {
+          const segRes = await fetch(segUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!segRes.ok) continue;
+          const buf = Buffer.from(await segRes.arrayBuffer());
+          res.write(buf);
+        }
+        res.end();
+        return;
+      }
+
+      const upstream = await fetch(targetUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!upstream.ok || !upstream.body) {
+        res.status(502).json({ error: 'Failed to download episode stream.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'video/mp4');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.mp4"`);
+      const len = upstream.headers.get('content-length');
+      if (len) res.setHeader('Content-Length', len);
+      res.setHeader('X-File-Ext', 'mp4');
+
+      const nodeStream = Readable.fromWeb(upstream.body as any);
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Episode download failed.' });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  app.get('/api/catalog/subtitle', async (req, res) => {
+    try {
+      const targetUrl = asString(req.query.url);
+      if (!targetUrl) {
+        res.status(400).send('Missing url');
+        return;
+      }
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        res.status(400).send('Invalid protocol');
+        return;
+      }
+      const upstream = await fetch(parsed.toString(), {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).send('Subtitle unavailable');
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const asText = buf.toString('utf8');
+      const isTextSub =
+        parsed.pathname.toLowerCase().endsWith('.srt') ||
+        parsed.pathname.toLowerCase().endsWith('.vtt') ||
+        contentType.includes('text/') ||
+        /^\d+\r?\n\d{2}:\d{2}:\d{2}[,.]\d{3}/.test(asText.trimStart());
+
+      if (isTextSub && !asText.trimStart().startsWith('WEBVTT')) {
+        const vttBody = asText
+          .replace(/^\uFEFF/, '')
+          .replace(/\r\n/g, '\n')
+          .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+        res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.send(`WEBVTT\n\n${vttBody}`);
+        return;
+      }
+
+      if (parsed.pathname.toLowerCase().endsWith('.vtt')) {
+        res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+      } else {
+        res.setHeader('Content-Type', contentType);
+      }
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.send(buf);
+    } catch {
+      res.status(502).send('Subtitle fetch failed');
+    }
+  });
+
+  return app;
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Anime Stream",
+  "description": "Discover, track, and stream anime with multi-server playback, watch history, custom playlists, and community episode discussions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
