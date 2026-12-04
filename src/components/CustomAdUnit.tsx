@@ -17,8 +17,14 @@ import {
   isValidHexColor,
   sanitizeAdImageUrl,
   sanitizeAdTargetUrl,
+  SIDE_AD_SLOTS_LEFT,
+  SIDE_AD_SLOTS_RIGHT,
 } from '../services/customAds';
-import { CustomAd, CustomAdFloatingPosition, CustomAdThemeTone } from '../types/anime';
+import {
+  CustomAd,
+  CustomAdSideSlot,
+  CustomAdThemeTone,
+} from '../types/anime';
 
 const DISMISSED_ADS_KEY = 'as.dismissed-ads.v1';
 
@@ -159,10 +165,12 @@ function AdCreativeImage({
   ad,
   className,
   fallbackCompact = false,
+  lazy = false,
 }: {
   ad: CustomAd;
   className: string;
   fallbackCompact?: boolean;
+  lazy?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const safeSrc = sanitizeAdImageUrl(ad.imageUrl);
@@ -192,10 +200,103 @@ function AdCreativeImage({
     <img
       src={safeSrc}
       alt={ad.title}
+      loading={lazy ? 'lazy' : undefined}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}
     />
+  );
+}
+
+function SideFloatingAdCard({
+  ad,
+  onDismiss,
+  isPreview = false,
+}: {
+  ad: CustomAd;
+  onDismiss?: (adId: string) => void;
+  isPreview?: boolean;
+}) {
+  const tone = getToneClasses(ad.themeTone);
+  const accentBg = isValidHexColor(ad.accentColor) ? ad.accentColor : '#7C5CFF';
+  const safeSrc = sanitizeAdImageUrl(ad.imageUrl);
+  const cleanUrl = sanitizeAdTargetUrl(ad.targetUrl);
+  const httpHref = isExternalHttpUrl(cleanUrl) ? cleanUrl : '';
+
+  const innerContent = (
+    <>
+      {safeSrc ? (
+        <AdCreativeImage
+          ad={ad}
+          lazy={!isPreview}
+          fallbackCompact
+          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+        />
+      ) : (
+        <div
+          className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-elevated/90"
+          style={{
+            backgroundImage: `radial-gradient(circle at 50% 25%, ${accentBg}26, transparent 70%)`,
+          }}
+        >
+          <Megaphone className="w-5 h-5 text-accent mb-1.5 shrink-0" />
+        </div>
+      )}
+
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-2.5 pt-7 pb-2">
+        <p className="font-display text-[11px] font-semibold text-white leading-tight line-clamp-2 drop-shadow-sm">
+          {ad.title || 'Sponsored Ad'}
+        </p>
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      className={`relative w-full h-full rounded-xl border overflow-hidden shadow-lg ${tone.shell}`}
+    >
+      {/* Top-left subtle Ad label */}
+      <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs text-[10px] font-semibold leading-none text-white/95">
+        Ad
+      </span>
+
+      {/* Top-right close button (outside clickable link) */}
+      {isPreview ? (
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 right-1.5 z-10 h-5 w-5 rounded-md bg-black/65 text-white/90 flex items-center justify-center"
+        >
+          <X className="w-3 h-3" />
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onDismiss?.(ad.adId);
+          }}
+          aria-label={`Close ad: ${ad.title}`}
+          className="absolute top-1.5 right-1.5 z-10 h-5 w-5 rounded-md bg-black/65 hover:bg-black/85 text-white/90 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      )}
+
+      {httpHref ? (
+        <a
+          href={httpHref}
+          target="_blank"
+          rel="noopener noreferrer sponsored"
+          aria-label={`${ad.title} — Open sponsored link`}
+          className="relative block w-full h-full group cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+        >
+          {innerContent}
+        </a>
+      ) : (
+        <div className="relative w-full h-full">{innerContent}</div>
+      )}
+    </div>
   );
 }
 
@@ -204,11 +305,19 @@ export function AdPreviewCard({
   mode,
 }: {
   ad: CustomAd;
-  mode: 'floating' | 'banner';
+  mode: 'floating' | 'banner' | 'side_floating';
 }) {
   const tone = getToneClasses(ad.themeTone);
   const accentBg = isValidHexColor(ad.accentColor) ? ad.accentColor : '#7C5CFF';
   const hasImage = Boolean(sanitizeAdImageUrl(ad.imageUrl));
+
+  if (mode === 'side_floating') {
+    return (
+      <div className="w-[158px] h-[163px] shrink-0">
+        <SideFloatingAdCard ad={ad} isPreview />
+      </div>
+    );
+  }
 
   if (mode === 'floating') {
     return (
@@ -329,7 +438,12 @@ function useEligibleAds() {
     return activeCustomAds.filter((ad) => {
       if (!ad.enabled) return false;
       if (ad.hideForSubscribers && isSubscriber) return false;
-      if (ad.dismissible && dismissedIds.includes(ad.adId)) return false;
+      if (
+        (ad.placement === 'side_floating' || ad.dismissible) &&
+        dismissedIds.includes(ad.adId)
+      ) {
+        return false;
+      }
       return doesAdMatchRoute(ad, location.pathname);
     });
   }, [activeCustomAds, isSubscriber, dismissedIds, location.pathname]);
@@ -342,7 +456,7 @@ function FloatingCornerGroup({
   ads,
   onDismiss,
 }: {
-  position: CustomAdFloatingPosition;
+  position: 'bottom_right' | 'bottom_left' | 'top_right';
   ads: CustomAd[];
   onDismiss: (adId: string) => void;
 }) {
@@ -500,43 +614,190 @@ function FloatingCornerGroup({
   );
 }
 
+const SIDE_GUTTER_CONTENT_WIDTH = 1280; // Matches Tailwind max-w-7xl
+const SIDE_GUTTER_MIN_WIDTH = 120;
+const SIDE_CARD_BASE_W = 158;
+const SIDE_CARD_BASE_H = 163;
+const SIDE_CARD_BASE_GAP = 15;
+const SIDE_CARD_BASE_TOP = 193;
+
+function readFullscreenState(): boolean {
+  if (typeof document === 'undefined') return false;
+  const docAny = document as Document & { webkitFullscreenElement?: Element | null };
+  return Boolean(document.fullscreenElement || docAny.webkitFullscreenElement);
+}
+
+function SideFloatingAdsLayer({
+  ads,
+  onDismiss,
+}: {
+  ads: CustomAd[];
+  onDismiss: (adId: string) => void;
+}) {
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() =>
+    typeof window !== 'undefined'
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: 0, h: 0 }
+  );
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => readFullscreenState());
+
+  useEffect(() => {
+    const updateViewport = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
+    const updateFullscreen = () => {
+      setIsFullscreen(readFullscreenState());
+    };
+    updateViewport();
+    updateFullscreen();
+    window.addEventListener('resize', updateViewport, { passive: true });
+    document.addEventListener('fullscreenchange', updateFullscreen);
+    document.addEventListener('webkitfullscreenchange', updateFullscreen);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      document.removeEventListener('fullscreenchange', updateFullscreen);
+      document.removeEventListener('webkitfullscreenchange', updateFullscreen);
+    };
+  }, []);
+
+  const slotAdMap = useMemo(() => {
+    const map: Partial<Record<CustomAdSideSlot, CustomAd>> = {};
+    for (const ad of ads) {
+      const pos = ad.floatingPosition;
+      if (
+        pos === 'left_1' ||
+        pos === 'left_2' ||
+        pos === 'left_3' ||
+        pos === 'right_1' ||
+        pos === 'right_2' ||
+        pos === 'right_3'
+      ) {
+        if (!map[pos]) {
+          map[pos] = ad;
+        }
+      }
+    }
+    return map;
+  }, [ads]);
+
+  if (ads.length === 0 || isFullscreen) return null;
+
+  const gutterWidth = Math.max(0, (viewport.w - SIDE_GUTTER_CONTENT_WIDTH) / 2);
+  if (gutterWidth < SIDE_GUTTER_MIN_WIDTH) return null;
+
+  const topOffset =
+    viewport.h < 720
+      ? Math.max(120, Math.round(SIDE_CARD_BASE_TOP * (viewport.h / 720)))
+      : SIDE_CARD_BASE_TOP;
+  const availStackH = Math.max(180, viewport.h - topOffset - 16);
+  const widthScale = Math.min(1, (gutterWidth - 12) / SIDE_CARD_BASE_W);
+  const heightScale = Math.min(
+    1,
+    (availStackH - 2 * SIDE_CARD_BASE_GAP) / (3 * SIDE_CARD_BASE_H)
+  );
+  const scale = Math.max(0.5, Math.min(widthScale, heightScale));
+
+  const cardW = Math.round(SIDE_CARD_BASE_W * scale);
+  const cardH = Math.round(SIDE_CARD_BASE_H * scale);
+  const gap = Math.round(SIDE_CARD_BASE_GAP * Math.max(0.75, scale));
+  const sideOffset = Math.max(6, Math.round((gutterWidth - cardW) / 2));
+
+  return (
+    <>
+      {SIDE_AD_SLOTS_LEFT.map((slot, idx) => {
+        const ad = slotAdMap[slot];
+        if (!ad) return null;
+        return (
+          <aside
+            key={slot}
+            data-side-ad-slot={slot}
+            aria-label={`Sponsored Ad: ${ad.title}`}
+            style={{
+              top: `${topOffset + idx * (cardH + gap)}px`,
+              left: `${sideOffset}px`,
+              width: `${cardW}px`,
+              height: `${cardH}px`,
+            }}
+            className="fixed z-20"
+          >
+            <SideFloatingAdCard ad={ad} onDismiss={onDismiss} />
+          </aside>
+        );
+      })}
+
+      {SIDE_AD_SLOTS_RIGHT.map((slot, idx) => {
+        const ad = slotAdMap[slot];
+        if (!ad) return null;
+        return (
+          <aside
+            key={slot}
+            data-side-ad-slot={slot}
+            aria-label={`Sponsored Ad: ${ad.title}`}
+            style={{
+              top: `${topOffset + idx * (cardH + gap)}px`,
+              right: `${sideOffset}px`,
+              width: `${cardW}px`,
+              height: `${cardH}px`,
+            }}
+            className="fixed z-20"
+          >
+            <SideFloatingAdCard ad={ad} onDismiss={onDismiss} />
+          </aside>
+        );
+      })}
+    </>
+  );
+}
+
 export function FloatingAdOverlay() {
   const { eligibleAds, dismissAd } = useEligibleAds();
 
-  const floatingAds = useMemo(
+  const cornerAds = useMemo(
     () => eligibleAds.filter((ad) => ad.placement === 'floating_corner'),
     [eligibleAds]
   );
 
-  const byPosition = useMemo(() => {
-    const groups: Record<CustomAdFloatingPosition, CustomAd[]> = {
+  const sideAds = useMemo(
+    () => eligibleAds.filter((ad) => ad.placement === 'side_floating'),
+    [eligibleAds]
+  );
+
+  const byCornerPosition = useMemo(() => {
+    const groups: Record<'bottom_right' | 'bottom_left' | 'top_right', CustomAd[]> = {
       bottom_right: [],
       bottom_left: [],
       top_right: [],
     };
-    floatingAds.forEach((ad) => {
-      groups[ad.floatingPosition].push(ad);
+    cornerAds.forEach((ad) => {
+      if (
+        ad.floatingPosition === 'bottom_right' ||
+        ad.floatingPosition === 'bottom_left' ||
+        ad.floatingPosition === 'top_right'
+      ) {
+        groups[ad.floatingPosition].push(ad);
+      }
     });
     return groups;
-  }, [floatingAds]);
+  }, [cornerAds]);
 
-  if (floatingAds.length === 0) return null;
+  if (cornerAds.length === 0 && sideAds.length === 0) return null;
 
   return (
     <>
+      <SideFloatingAdsLayer ads={sideAds} onDismiss={dismissAd} />
       <FloatingCornerGroup
         position="bottom_right"
-        ads={byPosition.bottom_right}
+        ads={byCornerPosition.bottom_right}
         onDismiss={dismissAd}
       />
       <FloatingCornerGroup
         position="bottom_left"
-        ads={byPosition.bottom_left}
+        ads={byCornerPosition.bottom_left}
         onDismiss={dismissAd}
       />
       <FloatingCornerGroup
         position="top_right"
-        ads={byPosition.top_right}
+        ads={byCornerPosition.top_right}
         onDismiss={dismissAd}
       />
     </>

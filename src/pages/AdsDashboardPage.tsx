@@ -29,6 +29,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   AD_FLOATING_POSITION_OPTIONS,
   AD_PLACEMENT_OPTIONS,
+  AD_SIDE_SLOT_OPTIONS,
   AD_TARGET_PAGE_OPTIONS,
   AD_THEME_TONE_OPTIONS,
   compressAdImageFile,
@@ -36,7 +37,9 @@ import {
   DEFAULT_CUSTOM_AD_DRAFT,
   deleteCustomAd,
   inspectProductHyperlink,
+  isCornerFloatingPosition,
   isExternalHttpUrl,
+  isSideAdSlot,
   isValidHexColor,
   sanitizeAdTargetUrl,
   saveCustomAd,
@@ -122,7 +125,11 @@ function placementLabel(placement: CustomAdPlacement): string {
 }
 
 function positionLabel(pos: CustomAdFloatingPosition): string {
-  return AD_FLOATING_POSITION_OPTIONS.find((o) => o.value === pos)?.label || pos;
+  return (
+    AD_FLOATING_POSITION_OPTIONS.find((o) => o.value === pos)?.label ||
+    AD_SIDE_SLOT_OPTIONS.find((o) => o.value === pos)?.label ||
+    pos
+  );
 }
 
 function targetPagesLabel(pages: CustomAdTargetPages): string {
@@ -188,8 +195,12 @@ export function AdsDashboardPage() {
 
   const stats = useMemo(() => {
     const live = ads.filter((a) => a.enabled).length;
-    const floating = ads.filter((a) => a.placement === 'floating_corner').length;
-    const banners = ads.filter((a) => a.placement !== 'floating_corner').length;
+    const floating = ads.filter(
+      (a) => a.placement === 'floating_corner' || a.placement === 'side_floating'
+    ).length;
+    const banners = ads.filter(
+      (a) => a.placement !== 'floating_corner' && a.placement !== 'side_floating'
+    ).length;
     return {
       total: ads.length,
       live,
@@ -202,8 +213,12 @@ export function AdsDashboardPage() {
     return ads.filter((ad) => {
       if (listFilter === 'live') return ad.enabled;
       if (listFilter === 'paused') return !ad.enabled;
-      if (listFilter === 'floating') return ad.placement === 'floating_corner';
-      if (listFilter === 'banners') return ad.placement !== 'floating_corner';
+      if (listFilter === 'floating') {
+        return ad.placement === 'floating_corner' || ad.placement === 'side_floating';
+      }
+      if (listFilter === 'banners') {
+        return ad.placement !== 'floating_corner' && ad.placement !== 'side_floating';
+      }
       return true;
     });
   }, [ads, listFilter]);
@@ -713,7 +728,22 @@ export function AdsDashboardPage() {
                           key={opt.value}
                           type="button"
                           onClick={() =>
-                            setDraft((prev) => ({ ...prev, placement: opt.value }))
+                            setDraft((prev) => ({
+                              ...prev,
+                              placement: opt.value,
+                              floatingPosition:
+                                opt.value === 'side_floating'
+                                  ? isSideAdSlot(prev.floatingPosition)
+                                    ? prev.floatingPosition
+                                    : 'left_1'
+                                  : opt.value === 'floating_corner'
+                                    ? isCornerFloatingPosition(prev.floatingPosition)
+                                      ? prev.floatingPosition
+                                      : 'bottom_right'
+                                    : prev.floatingPosition,
+                              openInNewTab:
+                                opt.value === 'side_floating' ? true : prev.openInNewTab,
+                            }))
                           }
                           className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                             active
@@ -723,7 +753,7 @@ export function AdsDashboardPage() {
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-bold text-primary flex items-center gap-1.5">
-                              {opt.value === 'floating_corner' ? (
+                              {opt.value === 'floating_corner' || opt.value === 'side_floating' ? (
                                 <PanelBottom className="w-3.5 h-3.5 text-accent" />
                               ) : (
                                 <Layout className="w-3.5 h-3.5 text-accent" />
@@ -757,7 +787,11 @@ export function AdsDashboardPage() {
                       </label>
                       <select
                         id="ad-floating-pos"
-                        value={draft.floatingPosition}
+                        value={
+                          isCornerFloatingPosition(draft.floatingPosition)
+                            ? draft.floatingPosition
+                            : 'bottom_right'
+                        }
                         onChange={(e) =>
                           setDraft((prev) => ({
                             ...prev,
@@ -767,6 +801,38 @@ export function AdsDashboardPage() {
                         className="w-full min-h-[40px] px-3 rounded-xl bg-canvas border border-subtle text-xs text-primary focus:outline-none focus:border-accent"
                       >
                         {AD_FLOATING_POSITION_OPTIONS.map((p) => (
+                          <option key={p.value} value={p.value}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {draft.placement === 'side_floating' && (
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="ad-side-slot"
+                        className="block text-[11px] font-semibold text-secondary"
+                      >
+                        Side Gutter Slot (6 Positions)
+                      </label>
+                      <select
+                        id="ad-side-slot"
+                        value={
+                          isSideAdSlot(draft.floatingPosition)
+                            ? draft.floatingPosition
+                            : 'left_1'
+                        }
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            floatingPosition: e.target.value as CustomAdFloatingPosition,
+                          }))
+                        }
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-canvas border border-subtle text-xs text-primary focus:outline-none focus:border-accent"
+                      >
+                        {AD_SIDE_SLOT_OPTIONS.map((p) => (
                           <option key={p.value} value={p.value}>
                             {p.label}
                           </option>
@@ -897,7 +963,9 @@ export function AdsDashboardPage() {
                     </div>
                     <div className="sm:col-span-2 space-y-1">
                       <label htmlFor="ad-url" className="block text-[11px] font-semibold text-secondary">
-                        Target Redirect Link (https://... or internal path like /account?tab=store)
+                        {draft.placement === 'side_floating'
+                          ? 'Target Redirect Link (http:// or https:// links only)'
+                          : 'Target Redirect Link (https://... or internal path like /account?tab=store)'}
                       </label>
                       <input
                         id="ad-url"
@@ -905,7 +973,11 @@ export function AdsDashboardPage() {
                         maxLength={2000}
                         value={draft.targetUrl}
                         onChange={(e) => setDraft((prev) => ({ ...prev, targetUrl: e.target.value }))}
-                        placeholder="https://example.com/product or /account?tab=store"
+                        placeholder={
+                          draft.placement === 'side_floating'
+                            ? 'https://example.com/product'
+                            : 'https://example.com/product or /account?tab=store'
+                        }
                         className="w-full min-h-[40px] px-3 rounded-xl bg-canvas border border-subtle text-xs text-primary focus:outline-none focus:border-accent"
                       />
                     </div>
@@ -1128,9 +1200,22 @@ export function AdsDashboardPage() {
                   <div className="rounded-xl bg-canvas border border-subtle p-4 flex flex-col items-center justify-center min-h-[180px]">
                     <AdPreviewCard
                       ad={previewAd}
-                      mode={draft.placement === 'floating_corner' ? 'floating' : 'banner'}
+                      mode={
+                        draft.placement === 'floating_corner'
+                          ? 'floating'
+                          : draft.placement === 'side_floating'
+                            ? 'side_floating'
+                            : 'banner'
+                      }
                     />
                   </div>
+
+                  {draft.placement === 'side_floating' && (
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-secondary">
+                      <span>Slot: {positionLabel(draft.floatingPosition)}</span>
+                      <span>158×163px · Wide screens (gutter ≥ 120px)</span>
+                    </div>
+                  )}
 
                   {draft.placement === 'floating_corner' && (
                     <div className="flex items-center justify-between gap-2 pt-1">
@@ -1219,7 +1304,8 @@ export function AdsDashboardPage() {
                                   <span className="font-semibold text-primary">
                                     {placementLabel(ad.placement)}
                                   </span>
-                                  {ad.placement === 'floating_corner' && (
+                                  {(ad.placement === 'floating_corner' ||
+                                    ad.placement === 'side_floating') && (
                                     <>
                                       <span aria-hidden="true">·</span>
                                       <span>{positionLabel(ad.floatingPosition)}</span>

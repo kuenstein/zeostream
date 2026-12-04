@@ -956,8 +956,8 @@ service cloud.firestore {
         && isSafeAdTargetUrl(data.targetUrl)
         && data.openInNewTab is bool
         && isSafeAdImageUrl(data.imageUrl)
-        && data.placement is string && data.placement in ['floating_corner', 'top_banner', 'home_inline', 'watch_sidebar', 'footer_banner']
-        && data.floatingPosition is string && data.floatingPosition in ['bottom_right', 'bottom_left', 'top_right']
+        && data.placement is string && data.placement in ['floating_corner', 'side_floating', 'top_banner', 'home_inline', 'watch_sidebar', 'footer_banner']
+        && data.floatingPosition is string && data.floatingPosition in ['bottom_right', 'bottom_left', 'top_right', 'left_1', 'left_2', 'left_3', 'right_1', 'right_2', 'right_3']
         && data.targetPages is string && data.targetPages in ['all', 'home', 'watch', 'community', 'karaoke']
         && data.themeTone is string && data.themeTone in ['accent', 'slate', 'warm', 'emerald']
         && isHexColor(data.accentColor)

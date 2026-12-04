@@ -15,6 +15,7 @@ import {
   CustomAd,
   CustomAdFloatingPosition,
   CustomAdPlacement,
+  CustomAdSideSlot,
   CustomAdTargetPages,
   CustomAdThemeTone,
 } from '../types/anime';
@@ -51,6 +52,11 @@ export const AD_PLACEMENT_OPTIONS: Array<{
     description: 'Floats over the app corner across pages with minimize & close controls',
   },
   {
+    value: 'side_floating',
+    label: 'Side Floating Slots',
+    description: '6 fixed side-gutter cards (left_1-3, right_1-3) visible on wide desktop screens',
+  },
+  {
     value: 'top_banner',
     label: 'Top App Banner',
     description: 'Slim horizontal banner bar directly beneath the main header',
@@ -73,13 +79,45 @@ export const AD_PLACEMENT_OPTIONS: Array<{
 ];
 
 export const AD_FLOATING_POSITION_OPTIONS: Array<{
-  value: CustomAdFloatingPosition;
+  value: 'bottom_right' | 'bottom_left' | 'top_right';
   label: string;
 }> = [
   { value: 'bottom_right', label: 'Bottom Right' },
   { value: 'bottom_left', label: 'Bottom Left' },
   { value: 'top_right', label: 'Top Right' },
 ];
+
+export const SIDE_AD_SLOTS_LEFT: CustomAdSideSlot[] = ['left_1', 'left_2', 'left_3'];
+export const SIDE_AD_SLOTS_RIGHT: CustomAdSideSlot[] = ['right_1', 'right_2', 'right_3'];
+
+export const AD_SIDE_SLOT_OPTIONS: Array<{
+  value: CustomAdSideSlot;
+  label: string;
+}> = [
+  { value: 'left_1', label: 'Left 1 (Top)' },
+  { value: 'left_2', label: 'Left 2 (Middle)' },
+  { value: 'left_3', label: 'Left 3 (Bottom)' },
+  { value: 'right_1', label: 'Right 1 (Top)' },
+  { value: 'right_2', label: 'Right 2 (Middle)' },
+  { value: 'right_3', label: 'Right 3 (Bottom)' },
+];
+
+export function isSideAdSlot(val: unknown): val is CustomAdSideSlot {
+  return (
+    val === 'left_1' ||
+    val === 'left_2' ||
+    val === 'left_3' ||
+    val === 'right_1' ||
+    val === 'right_2' ||
+    val === 'right_3'
+  );
+}
+
+export function isCornerFloatingPosition(
+  val: unknown
+): val is 'bottom_right' | 'bottom_left' | 'top_right' {
+  return val === 'bottom_right' || val === 'bottom_left' || val === 'top_right';
+}
 
 export const AD_TARGET_PAGE_OPTIONS: Array<{
   value: CustomAdTargetPages;
@@ -210,6 +248,7 @@ export function isExternalHttpUrl(url: string): boolean {
 
 export function normalizeCustomAd(raw: Record<string, unknown>, id: string): CustomAd {
   const placement: CustomAdPlacement =
+    raw.placement === 'side_floating' ||
     raw.placement === 'top_banner' ||
     raw.placement === 'home_inline' ||
     raw.placement === 'watch_sidebar' ||
@@ -218,9 +257,13 @@ export function normalizeCustomAd(raw: Record<string, unknown>, id: string): Cus
       : 'floating_corner';
 
   const floatingPosition: CustomAdFloatingPosition =
-    raw.floatingPosition === 'bottom_left' || raw.floatingPosition === 'top_right'
-      ? raw.floatingPosition
-      : 'bottom_right';
+    placement === 'side_floating'
+      ? isSideAdSlot(raw.floatingPosition)
+        ? raw.floatingPosition
+        : 'left_1'
+      : isCornerFloatingPosition(raw.floatingPosition)
+        ? raw.floatingPosition
+        : 'bottom_right';
 
   const targetPages: CustomAdTargetPages =
     raw.targetPages === 'home' ||
@@ -411,6 +454,9 @@ export async function saveCustomAd(draft: CustomAdDraft, isExisting = false): Pr
   if (rawTarget && !cleanTarget) {
     throw new Error('Destination link must be a valid web link (https://...) or internal route (/account?tab=store).');
   }
+  if (draft.placement === 'side_floating' && rawTarget && !isExternalHttpUrl(cleanTarget)) {
+    throw new Error('Side Floating Slots allow external http:// or https:// links only.');
+  }
 
   const rawImg = draft.imageUrl.trim();
   const cleanImg = sanitizeAdImageUrl(rawImg);
@@ -427,6 +473,15 @@ export async function saveCustomAd(draft: CustomAdDraft, isExisting = false): Pr
     ? Math.max(0, Math.min(999, Math.round(draft.priority)))
     : 10;
 
+  const resolvedFloatingPosition: CustomAdFloatingPosition =
+    draft.placement === 'side_floating'
+      ? isSideAdSlot(draft.floatingPosition)
+        ? draft.floatingPosition
+        : 'left_1'
+      : isCornerFloatingPosition(draft.floatingPosition)
+        ? draft.floatingPosition
+        : 'bottom_right';
+
   const ref = doc(db, 'customAds', adId);
   const path = `customAds/${adId}`;
 
@@ -436,10 +491,10 @@ export async function saveCustomAd(draft: CustomAdDraft, isExisting = false): Pr
     body: draft.body.trim().slice(0, 240),
     ctaLabel: draft.ctaLabel.trim().slice(0, 32),
     targetUrl: cleanTarget,
-    openInNewTab: Boolean(draft.openInNewTab),
+    openInNewTab: draft.placement === 'side_floating' ? true : Boolean(draft.openInNewTab),
     imageUrl: cleanImg,
     placement: draft.placement,
-    floatingPosition: draft.floatingPosition,
+    floatingPosition: resolvedFloatingPosition,
     targetPages: draft.targetPages,
     themeTone: draft.themeTone,
     accentColor: cleanAccent,

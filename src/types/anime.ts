@@ -407,12 +407,25 @@ export interface WelcomeBannerConfig {
 
 export type CustomAdPlacement =
   | 'floating_corner'
+  | 'side_floating'
   | 'top_banner'
   | 'home_inline'
   | 'watch_sidebar'
   | 'footer_banner';
 
-export type CustomAdFloatingPosition = 'bottom_right' | 'bottom_left' | 'top_right';
+export type CustomAdSideSlot =
+  | 'left_1'
+  | 'left_2'
+  | 'left_3'
+  | 'right_1'
+  | 'right_2'
+  | 'right_3';
+
+export type CustomAdFloatingPosition =
+  | 'bottom_right'
+  | 'bottom_left'
+  | 'top_right'
+  | CustomAdSideSlot;
 
 export type CustomAdTargetPages = 'all' | 'home' | 'watch' | 'community' | 'karaoke';
 
