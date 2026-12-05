@@ -27,7 +27,7 @@ export const DRAMA_LANGUAGES = [
   { code: 'vi', label: 'Vietnamese' },
 ] as const;
 
-const DRAMA_PLAYABLE_CACHE_PREFIX = 'as.drama.playable.anichin.v4.';
+const DRAMA_PLAYABLE_CACHE_PREFIX = 'as.drama.playable.anichin.v5.';
 const DRAMA_UNPLAYABLE_CACHE_KEY = 'as.drama.unplayable.anichin.v3';
 const UNPLAYABLE_TTL_MS = 15 * 60 * 1000;
 
@@ -417,12 +417,9 @@ export async function verifyDramaPlayable(
     const firstUnlocked = enriched.dramaChapters?.find((c) => !c.locked) || enriched.dramaChapters?.[0];
     const firstEp = String(firstUnlocked?.index || 1);
     const video = await fetchDramaVideo(ref.dramaId, firstEp, lang, signal);
-    if (video?.locked) {
+    if (video?.locked || !video?.streams || video.streams.length === 0) {
       markDramaUnplayable(enriched.titleId);
       return null;
-    }
-    if (!video?.streams || video.streams.length === 0) {
-      return enriched;
     }
 
     return {

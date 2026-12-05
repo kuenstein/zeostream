@@ -11,6 +11,8 @@ const __dirname = path.dirname(__filename);
 
 const UPSTREAM_WS_URL = 'wss://api.anichin.bio/ws';
 const UPSTREAM_HTTP_BASE = 'https://api.anichin.bio';
+const MINIAPP_ORIGIN = 'https://miniapp.anichin.bio';
+const MINIAPP_API_BASE = `${MINIAPP_ORIGIN}/api`;
 const INITIAL_UPSTREAM_TOKEN = process.env.ANICHIN_API_KEY || 'TRIAL-ANICHIN-2026';
 const APP_OWNER_EMAIL = 'kuenstein@gmail.com';
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32);
@@ -518,6 +520,8 @@ class UpstreamBridge {
 
 const upstreamBridge = new UpstreamBridge();
 
+let wsRateLimitedUntil = 0;
+
 async function fetchUpstream(
   source: string,
   apiPath: string,
@@ -553,8 +557,43 @@ async function fetchUpstream(
         return json;
       }
     } catch {
-      // Fallback to WS bridge
+      // Fallback to miniapp HTTP / WS bridge
     }
+  }
+
+  let miniappHttpStatus = 0;
+  try {
+    const miniappUrl = `${MINIAPP_API_BASE}/${source}/${apiPath}${qs ? `?${qs}` : ''}`;
+    const res = await fetch(miniappUrl, {
+      headers: {
+        Accept: 'application/json',
+        Origin: MINIAPP_ORIGIN,
+        Referer: `${MINIAPP_ORIGIN}/`,
+        'User-Agent': 'Mozilla/5.0',
+      },
+      signal: AbortSignal.timeout(opts?.timeoutMs ?? 12000),
+    });
+    miniappHttpStatus = res.status;
+    if (res.ok) {
+      const json = (await res.json()) as { error?: unknown; code?: unknown } | null;
+      const codeNum = json?.code !== undefined ? Number(json.code) : 200;
+      if (json && !json.error && (Number.isNaN(codeNum) || codeNum < 400)) {
+        setCached(cacheKey, json, ttlMs);
+        return json;
+      }
+    }
+  } catch {
+    // Fallback to WS bridge
+  }
+
+  if (Date.now() < wsRateLimitedUntil) {
+    const err = new Error('Requested content is currently unavailable') as Error & {
+      statusCode?: number;
+      status?: number;
+    };
+    err.statusCode = miniappHttpStatus || 502;
+    err.status = miniappHttpStatus || 502;
+    throw err;
   }
 
   const maxAttempts = opts?.allowRetry === false ? 1 : 2;
@@ -570,14 +609,26 @@ async function fetchUpstream(
       );
       const status = Number(msg.status || 0);
       if (msg.error || status >= 400) {
+        if (status === 429) {
+          wsRateLimitedUntil = Date.now() + 60 * 1000;
+        }
         const isTransient = status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
         if (isTransient && attempt + 1 < maxAttempts) {
           await new Promise((r) => setTimeout(r, 450));
           continue;
         }
-        const err = new Error('Requested content is currently unavailable') as Error & { statusCode?: number; status?: number };
+        const message =
+          status === 429
+            ? 'AI Dramas catalog is temporarily rate-limited by the upstream provider. Configure a dedicated ANICHIN_API_KEY or retry shortly.'
+            : 'Requested content is currently unavailable';
+        const err = new Error(message) as Error & {
+          statusCode?: number;
+          status?: number;
+          code?: string;
+        };
         err.statusCode = status || 502;
         err.status = status || 502;
+        if (status === 429) err.code = 'UPSTREAM_RATE_LIMIT';
         throw err;
       }
 
@@ -621,7 +672,7 @@ function resolveMediaUrl(rawUrl: string): string {
   if (!rawUrl) return '';
   if (rawUrl.startsWith('//')) return `https:${rawUrl}`;
   if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) return rawUrl;
-  if (rawUrl.startsWith('/api/')) return `${UPSTREAM_HTTP_BASE}${rawUrl.slice(4)}`;
+  if (rawUrl.startsWith('/api/')) return `${MINIAPP_ORIGIN}${rawUrl}`;
   if (rawUrl.startsWith('/')) return `${UPSTREAM_HTTP_BASE}${rawUrl}`;
   return rawUrl;
 }
@@ -633,7 +684,7 @@ function sanitizeImageUrl(rawUrl: unknown): string {
     const u = new URL(resolved);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
     if (isBlockedHostname(u.hostname)) return '';
-    if (u.protocol === 'http:' || u.origin === UPSTREAM_HTTP_BASE) {
+    if (u.protocol === 'http:' || u.origin === UPSTREAM_HTTP_BASE || u.origin === MINIAPP_ORIGIN) {
       return `/api/dramas/proxy?t=${encodeURIComponent(createProxyToken(u.href))}`;
     }
     return u.href;
@@ -699,7 +750,7 @@ function normalizeDramaItem(raw: any, internalSource: string) {
     categories,
     genres: categories,
     views: asString(raw.views || raw.playCount || raw.viewCount || ''),
-    verifiedPlayable: true,
+    verifiedPlayable: false,
   };
 }
 
@@ -727,10 +778,20 @@ function extractItemsArray(payload: any): { items: any[]; hasMore: boolean } {
 function normalizeEpisodePlayback(payload: any, fallbackEp: number) {
   const root = payload?.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : payload;
   const number = asNumber(root?.episodeNumber ?? root?.number ?? root?.ep, fallbackEp);
-  const locked = Boolean(root?.locked ?? root?.isLocked ?? root?.vip ?? root?.needPay ?? root?.isFree === false);
-  const primaryUrl = resolveMediaUrl(
-    asString(root?.videoUrl || root?.playUrl || root?.url || root?.streamUrl || root?.hlsUrl || root?.mp4Url)
+  const hasDrmFlag = (val: unknown): boolean => {
+    if (!val) return false;
+    const str = String(val).trim().toLowerCase();
+    return Boolean(str && str !== 'none' && str !== 'false' && str !== '0');
+  };
+  const rootHasDrm = hasDrmFlag(root?.drm);
+  const locked = Boolean(
+    root?.locked ?? root?.isLocked ?? root?.vip ?? root?.needPay ?? root?.isFree === false
   );
+  const primaryUrl = rootHasDrm
+    ? ''
+    : resolveMediaUrl(
+        asString(root?.videoUrl || root?.playUrl || root?.url || root?.streamUrl || root?.hlsUrl || root?.mp4Url)
+      );
 
   const qualities: { label: string; url: string; isDefault?: boolean }[] = [];
   const rawQualityArr = Array.isArray(root?.qualityList)
@@ -741,13 +802,14 @@ function normalizeEpisodePlayback(payload: any, fallbackEp: number) {
 
   if (rawQualityArr) {
     for (const q of rawQualityArr) {
+      if (hasDrmFlag(q?.drm)) continue;
       const qUrl = resolveMediaUrl(asString(q?.url || q?.videoUrl || q?.playUrl));
       const qLabel = asString(q?.quality || q?.label || q?.resolution || q?.name, 'HD');
       if (qUrl && isValidExternalMediaUrl(qUrl)) {
         qualities.push({ label: qLabel, url: qUrl, isDefault: Boolean(q?.isDefault) });
       }
     }
-  } else if (root?.qualities && typeof root.qualities === 'object') {
+  } else if (root?.qualities && typeof root.qualities === 'object' && !rootHasDrm) {
     for (const [k, v] of Object.entries(root.qualities)) {
       if (typeof v === 'string') {
         const resolved = resolveMediaUrl(v);
@@ -854,50 +916,92 @@ async function fetchCollectionFeed(collectionId: string, page: number, lang: str
     targets = [
       { src: 'dramabox', path: 'trending' },
       { src: 'reelshort', path: 'trending' },
-      { src: 'dramawave', path: 'trending' },
       { src: 'shortmax', path: 'trending' },
+      { src: 'netshort', path: 'trending' },
+      { src: 'goodshort', path: 'trending' },
+      { src: 'dramawave', path: 'trending' },
       { src: 'flickreels', path: 'trending' },
+      { src: 'freereels', path: 'trending' },
+      { src: 'idrama', path: 'trending' },
+      { src: 'dramanova', path: 'hot' },
+      { src: 'starshort', path: 'trending' },
+      { src: 'dramabite', path: 'trending' },
     ];
   } else if (collectionId === 'foryou') {
     targets = [
       { src: 'dramabox', path: 'foryou', paginated: true },
+      { src: 'reelshort', path: 'foryou', paginated: true },
+      { src: 'shortmax', path: 'foryou', paginated: true },
+      { src: 'netshort', path: 'foryou', paginated: true },
       { src: 'dramawave', path: 'foryou', paginated: true },
-      { src: 'melolo', path: 'trending' },
-      { src: 'flickreels', path: 'trending' },
+      { src: 'flickreels', path: 'foryou', paginated: true },
+      { src: 'idrama', path: 'foryou', paginated: true },
+      { src: 'starshort', path: 'foryou', paginated: true },
+      { src: 'dramabite', path: 'foryou', paginated: true },
     ];
   } else if (collectionId === 'top-ranked') {
     targets = [
+      { src: 'dramabox', path: 'hotrank' },
       { src: 'flickreels', path: 'hotrank' },
+      { src: 'freereels', path: 'hotrank' },
+      { src: 'dramabite', path: 'hotrank' },
       { src: 'shortmax', path: 'trending' },
-      { src: 'dramabox', path: 'trending' },
+      { src: 'netshort', path: 'trending' },
+      { src: 'idrama', path: 'trending' },
       { src: 'reelshort', path: 'trending' },
+      { src: 'goodshort', path: 'trending' },
+      { src: 'dramanova', path: 'hot' },
     ];
   } else if (collectionId === 'recommended') {
     targets = [
+      { src: 'dramabox', path: 'recommended' },
       { src: 'dramawave', path: 'homepage' },
-      { src: 'dramabox', path: 'foryou', paginated: true },
-      { src: 'melolo', path: 'trending' },
-      { src: 'flickreels', path: 'trending' },
+      { src: 'reelshort', path: 'homepage' },
+      { src: 'shortmax', path: 'homepage' },
+      { src: 'netshort', path: 'homepage' },
+      { src: 'goodshort', path: 'homepage' },
+      { src: 'flickreels', path: 'homepage' },
+      { src: 'freereels', path: 'homepage' },
+      { src: 'idrama', path: 'homepage' },
+      { src: 'dramabite', path: 'homepage' },
+      { src: 'starshort', path: 'trending' },
     ];
   } else if (collectionId === 'new-releases') {
     targets = [
-      { src: 'melolo', path: 'latest', paginated: true },
-      { src: 'dramawave', path: 'foryou', paginated: true },
-      { src: 'shortmax', path: 'trending' },
-      { src: 'flickreels', path: 'trending' },
+      { src: 'dramabox', path: 'latest', paginated: true },
+      { src: 'reelshort', path: 'latest', paginated: true },
+      { src: 'shortmax', path: 'latest', paginated: true },
+      { src: 'netshort', path: 'latest', paginated: true },
+      { src: 'dramawave', path: 'latest', paginated: true },
+      { src: 'flickreels', path: 'latest', paginated: true },
+      { src: 'idrama', path: 'latest', paginated: true },
+      { src: 'dramabite', path: 'latest', paginated: true },
+      { src: 'starshort', path: 'latest', paginated: true },
     ];
   } else if (collectionId === 'romance') {
     targets = [
+      { src: 'dramabox', path: 'foryou', paginated: true },
+      { src: 'reelshort', path: 'homepage' },
+      { src: 'netshort', path: 'trending' },
       { src: 'dramawave', path: 'homepage' },
-      { src: 'dramabox', path: 'trending' },
-      { src: 'reelshort', path: 'trending' },
-      { src: 'melolo', path: 'latest', paginated: true },
+      { src: 'idrama', path: 'trending' },
+      { src: 'goodshort', path: 'homepage' },
+      { src: 'starshort', path: 'foryou', paginated: true },
+      { src: 'dramabite', path: 'foryou', paginated: true },
+      { src: 'flickreels', path: 'trending' },
+      { src: 'shortmax', path: 'trending' },
     ];
   } else {
     targets = [
       { src: 'dramabox', path: 'trending' },
       { src: 'reelshort', path: 'trending' },
+      { src: 'shortmax', path: 'trending' },
+      { src: 'netshort', path: 'trending' },
       { src: 'dramawave', path: 'trending' },
+      { src: 'flickreels', path: 'trending' },
+      { src: 'idrama', path: 'trending' },
+      { src: 'starshort', path: 'trending' },
+      { src: 'dramabite', path: 'trending' },
     ];
   }
 
@@ -906,7 +1010,7 @@ async function fetchCollectionFeed(collectionId: string, page: number, lang: str
       const params = { ...paramsBase };
       if (t.paginated || page > 1) params.page = String(page);
       const raw = await fetchUpstream(t.src, t.path, params, 180000, {
-        timeoutMs: 7500,
+        timeoutMs: 4200,
         allowRetry: false,
       });
       const { items, hasMore } = extractItemsArray(raw);
@@ -919,10 +1023,24 @@ async function fetchCollectionFeed(collectionId: string, page: number, lang: str
 
   const lists: ReturnType<typeof normalizeDramaItem>[][] = [];
   let anyHasMore = false;
+  let rateLimitError: (Error & { status?: number; statusCode?: number }) | null = null;
+  let firstError: unknown = null;
   for (const r of results) {
-    if (r.status === 'fulfilled' && r.value.items.length > 0) {
-      lists.push(r.value.items);
-      if (r.value.hasMore) anyHasMore = true;
+    if (r.status === 'fulfilled') {
+      if (r.value.items.length > 0) {
+        lists.push(r.value.items);
+        if (r.value.hasMore) anyHasMore = true;
+      }
+    } else {
+      if (!firstError) firstError = r.reason;
+      const reasonStatus = Number(
+        (r.reason as { status?: number; statusCode?: number })?.status ||
+          (r.reason as { statusCode?: number })?.statusCode ||
+          0
+      );
+      if (reasonStatus === 429 && !rateLimitError) {
+        rateLimitError = r.reason as Error & { status?: number; statusCode?: number };
+      }
     }
   }
 
@@ -939,6 +1057,9 @@ async function fetchCollectionFeed(collectionId: string, page: number, lang: str
     const staleFeed = getStaleCached<{ items: ReturnType<typeof normalizeDramaItem>[]; hasMore: boolean }>(feedCacheKey);
     if (staleFeed && staleFeed.items.length > 0) {
       return staleFeed;
+    }
+    if (lists.length === 0 && (rateLimitError || firstError)) {
+      throw rateLimitError || firstError;
     }
   }
 
@@ -1176,14 +1297,75 @@ async function fetchEpisodeStreamNormalized(
   );
   const playback = normalizeEpisodePlayback(raw, epNum);
 
-  if (playback.locked && epNum === 1) {
-    setCached(`anichin_unplayable:${opaqueId}:${lang}`, true, 10 * 60 * 1000);
-  }
-
-  if (playback.streams.length > 0) {
-    setCached(verifiedKey, playback, 2 * 60 * 1000);
+  if (!playback.playable) {
+    if (epNum === 1) {
+      setCached(`anichin_unplayable:${opaqueId}:${lang}`, true, 15 * 60 * 1000);
+    }
+  } else if (playback.streams.length > 0) {
+    setCached(verifiedKey, playback, 5 * 60 * 1000);
   }
   return playback;
+}
+
+type NormalizedDramaItem = ReturnType<typeof normalizeDramaItem>;
+type NormalizedDramaPlayback = ReturnType<typeof normalizeEpisodePlayback>;
+type VerifiedDramaItem = NormalizedDramaItem & { firstVideo: NormalizedDramaPlayback };
+
+async function verifyDramasPlayable(
+  candidates: NormalizedDramaItem[],
+  lang: string,
+  limit: number,
+  skipVerifiedCount = 0,
+  budgetMs = 7500
+): Promise<{ items: VerifiedDramaItem[]; hasMoreCandidates: boolean }> {
+  const verified: VerifiedDramaItem[] = [];
+  const deadline = Date.now() + budgetMs;
+  const targetTotal = skipVerifiedCount + limit;
+  const BATCH_SIZE = 10;
+  let cursor = 0;
+
+  while (cursor < candidates.length && verified.length < targetTotal && Date.now() < deadline) {
+    const batch = candidates.slice(cursor, cursor + BATCH_SIZE);
+    cursor += batch.length;
+
+    const checks = await Promise.allSettled(
+      batch.map(async (item): Promise<VerifiedDramaItem | null> => {
+        if (!item.id || getCached<boolean>(`anichin_unplayable:${item.id}:${lang}`)) {
+          return null;
+        }
+        try {
+          const playback = await fetchEpisodeStreamNormalized(item.id, '1', lang, {
+            timeoutMs: 4200,
+            allowRetry: false,
+          });
+          if (playback && playback.playable && !playback.locked && playback.streams.length > 0) {
+            return {
+              ...item,
+              verifiedPlayable: true,
+              firstVideo: playback,
+            };
+          }
+        } catch {
+          // Mark failed / timed out episode checks unplayable briefly so feeds stay clean
+        }
+        setCached(`anichin_unplayable:${item.id}:${lang}`, true, 15 * 60 * 1000);
+        return null;
+      })
+    );
+
+    for (const r of checks) {
+      if (r.status === 'fulfilled' && r.value) {
+        verified.push(r.value);
+      }
+    }
+  }
+
+  const sliced = verified.slice(skipVerifiedCount, skipVerifiedCount + limit);
+  const hasMoreVerified = verified.length > skipVerifiedCount + limit;
+  return {
+    items: sliced,
+    hasMoreCandidates: hasMoreVerified || cursor < candidates.length,
+  };
 }
 
 function sendJson(
@@ -1288,7 +1470,7 @@ export async function handleDramasApiRequest(
           data: items,
           items,
         },
-        's-maxage=45, stale-while-revalidate=120'
+        items.length > 0 ? 's-maxage=45, stale-while-revalidate=120' : 'private, no-store'
       );
     } catch (error) {
       handleApiError(res, error);
@@ -1327,12 +1509,12 @@ export async function handleDramasApiRequest(
         return true;
       });
 
-      const sliceStart = collectionConfig.paginated ? 0 : (page - 1) * limit;
-      const paged = filtered.slice(sliceStart, sliceStart + limit);
-      const remainingAfter = sliceStart + paged.length < filtered.length;
+      const skipCount = collectionConfig.paginated ? 0 : (page - 1) * limit;
+      const verifiedResult = await verifyDramasPlayable(filtered, lang, limit, skipCount, 7500);
+      const paged = verifiedResult.items;
       const hasMore = collectionConfig.paginated
-        ? Boolean(feed.hasMore && paged.length > 0) || remainingAfter
-        : remainingAfter;
+        ? Boolean(feed.hasMore && paged.length > 0) || verifiedResult.hasMoreCandidates
+        : verifiedResult.hasMoreCandidates;
 
       sendJson(
         res,
@@ -1347,7 +1529,7 @@ export async function handleDramasApiRequest(
           partial: false,
           data: paged,
         },
-        's-maxage=90, stale-while-revalidate=240'
+        paged.length > 0 ? 's-maxage=90, stale-while-revalidate=240' : 'private, no-store'
       );
     } catch (error) {
       handleApiError(res, error);
@@ -1364,8 +1546,8 @@ export async function handleDramasApiRequest(
         return;
       }
 
-      const searchCacheKey = `anichin_search:${query.toLowerCase()}:${lang}`;
-      const cachedSearch = getCached<ReturnType<typeof normalizeDramaItem>[]>(searchCacheKey);
+      const searchCacheKey = `anichin_search_playable:${query.toLowerCase()}:${lang}`;
+      const cachedSearch = getCached<VerifiedDramaItem[]>(searchCacheKey);
       if (cachedSearch) {
         sendJson(
           res,
@@ -1376,11 +1558,24 @@ export async function handleDramasApiRequest(
         return;
       }
 
-      const searchTargets = ['dramabox', 'reelshort', 'dramawave', 'flickreels', 'melolo', 'shortmax'];
+      const searchTargets = [
+        'dramabox',
+        'reelshort',
+        'shortmax',
+        'netshort',
+        'goodshort',
+        'dramawave',
+        'flickreels',
+        'freereels',
+        'idrama',
+        'dramanova',
+        'starshort',
+        'dramabite',
+      ];
       const results = await Promise.allSettled(
         searchTargets.map(async (src) => {
           const raw = await fetchUpstream(src, 'search', { query, lang }, 180000, {
-            timeoutMs: 6500,
+            timeoutMs: 5500,
             allowRetry: false,
           });
           const { items } = extractItemsArray(raw);
@@ -1420,12 +1615,13 @@ export async function handleDramasApiRequest(
           return matchedTerms > 0 ? 1 : 0;
         };
         return score(b.title) - score(a.title);
-      }).slice(0, 30);
+      }).slice(0, 42);
 
+      const verifiedSearch = await verifyDramasPlayable(ranked, lang, 24, 0, 5000);
       const finalResults =
-        ranked.length > 0
-          ? ranked
-          : getStaleCached<ReturnType<typeof normalizeDramaItem>[]>(searchCacheKey) || [];
+        verifiedSearch.items.length > 0
+          ? verifiedSearch.items
+          : getStaleCached<VerifiedDramaItem[]>(searchCacheKey) || [];
 
       if (finalResults.length > 0) {
         setCached(searchCacheKey, finalResults, 2 * 60 * 1000);
@@ -1435,7 +1631,7 @@ export async function handleDramasApiRequest(
         res,
         200,
         { success: true, query, data: finalResults, items: finalResults, hasMore: false },
-        's-maxage=120, stale-while-revalidate=300'
+        finalResults.length > 0 ? 's-maxage=120, stale-while-revalidate=300' : 'private, no-store'
       );
     } catch (error) {
       handleApiError(res, error);

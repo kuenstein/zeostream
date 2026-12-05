@@ -145,6 +145,8 @@ export function HomePage() {
   const [browsePage, setBrowsePage] = useState(1);
   const [browseHasMore, setBrowseHasMore] = useState(false);
   const [browseBusy, setBrowseBusy] = useState(false);
+  const [browseError, setBrowseError] = useState('');
+  const [browseNonce, setBrowseNonce] = useState(0);
   const [searchResults, setSearchResults] = useState<CatalogItem[]>([]);
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchMessage, setSearchMessage] = useState('');
@@ -490,6 +492,7 @@ export function HomePage() {
     }
     const controller = new AbortController();
     setBrowseBusy(true);
+    setBrowseError('');
     setBrowsePage(1);
     if (region) {
       setBrowseItems([]);
@@ -536,11 +539,16 @@ export function HomePage() {
           setBrowseHasMore(res.hasMore);
         }
         setVisibleCount(48);
-      } catch {
+      } catch (err) {
         if (!controller.signal.aborted) {
           if (region) {
             setBrowseItems([]);
             setBrowseHasMore(false);
+            setBrowseError(
+              err instanceof Error && err.message
+                ? err.message
+                : 'Unable to load titles right now.'
+            );
           } else {
             const fb = featuredFallbacksRef.current;
             const fallback =
@@ -551,7 +559,15 @@ export function HomePage() {
                   : category === 'TV Series'
                     ? fb.series
                     : fb.anime;
-            if (fallback.length) setBrowseItems(fallback);
+            if (fallback.length) {
+              setBrowseItems(fallback);
+            } else {
+              setBrowseError(
+                err instanceof Error && err.message
+                  ? err.message
+                  : 'Unable to load titles right now.'
+              );
+            }
           }
         }
       } finally {
@@ -561,7 +577,7 @@ export function HomePage() {
 
     void run();
     return () => controller.abort();
-  }, [category, categoryBlocked, genre, year, sort, region, q, listMode, historyOnly, dramaCollection, dramaLang]);
+  }, [category, categoryBlocked, genre, year, sort, region, q, listMode, historyOnly, dramaCollection, dramaLang, browseNonce]);
 
   const navigateToTitle = useCallback(
     async (item: CatalogItem, _toWatch = true) => {
@@ -1313,18 +1329,31 @@ export function HomePage() {
                     ? 'Your My List is empty'
                     : historyOnly
                       ? 'No watch history yet'
-                      : 'No matching titles found'}
+                      : browseError && !q
+                        ? `${category || 'Catalog'} temporarily unavailable`
+                        : 'No matching titles found'}
                 </p>
                 <p className="text-xs sm:text-sm text-secondary max-w-md mx-auto">
                   {listMode
                     ? 'Save movies, TV series, or anime from any title page to build your personal watchlist.'
                     : historyOnly
                       ? 'Start watching any title and your recent progress will appear here.'
-                      : q && searchResults.length > 0
-                        ? `Found ${searchResults.length} matching titles for "${q}", but your current filters hid them.`
-                        : 'Try clearing filters or searching for another title.'}
+                      : browseError && !q
+                        ? browseError
+                        : q && searchResults.length > 0
+                          ? `Found ${searchResults.length} matching titles for "${q}", but your current filters hid them.`
+                          : 'Try clearing filters or searching for another title.'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {browseError && !q && !listMode && !historyOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setBrowseNonce((n) => n + 1)}
+                      className="min-h-[36px] sm:min-h-[44px] px-4 sm:px-5 rounded-lg sm:rounded-xl bg-accent text-accent-contrast text-xs sm:text-sm font-semibold cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  )}
                   {!listMode &&
                     !historyOnly &&
                     (category === 'AI Dramas'
