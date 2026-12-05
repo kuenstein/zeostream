@@ -2,15 +2,11 @@ import { CatalogItem, EpisodeInventoryItem, ServerKey } from '../types/anime';
 import { extractDramaRef, fetchDramaDetail } from './dramas';
 
 export const SERVER_LABELS: Record<ServerKey, string> = {
-  vidrift: 'VidRift',
+  vidrift: 'zeoz.me',
 };
 
 export const SERVER_ORDER: ServerKey[] = ['vidrift'];
 export const FALLBACK_ORDER: ServerKey[] = ['vidrift'];
-
-const APPROVED_ORIGINS = new Set([
-  'https://embed.vidrift.net',
-]);
 
 function normalizeName(value: string): string {
   return String(value || '')
@@ -23,17 +19,6 @@ function normalizeName(value: string): string {
 function positiveInt(value: unknown, max = 2147483647): number | null {
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 && n <= max ? n : null;
-}
-
-function makeUrl(origin: string, path: string, query: Record<string, string | number | boolean> = {}): string {
-  const url = new URL(path, origin);
-  for (const [key, val] of Object.entries(query)) {
-    url.searchParams.set(key, String(val));
-  }
-  if (!APPROVED_ORIGINS.has(url.origin) || url.username || url.password) {
-    throw new Error('Unapproved playback origin.');
-  }
-  return url.href;
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -788,19 +773,19 @@ export function parseWebVttCues(text: string): VidriftCue[] {
   return cues;
 }
 
-function resolveVidriftUrl(rawUrl: string): string {
-  try {
-    return new URL(rawUrl, 'https://embed.vidrift.net').href;
-  } catch {
-    return rawUrl;
-  }
+function resolvePlayerMediaUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/')) return trimmed;
+  return trimmed;
 }
 
 export async function fetchAndParseVidriftSubtitle(
   trackUrl: string,
   signal?: AbortSignal
 ): Promise<VidriftCue[]> {
-  const resolved = resolveVidriftUrl(trackUrl);
+  const resolved = resolvePlayerMediaUrl(trackUrl);
+  if (!resolved) return [];
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -808,7 +793,7 @@ export async function fetchAndParseVidriftSubtitle(
   try {
     const res = await fetch(resolved, {
       signal: controller.signal,
-      credentials: 'omit',
+      credentials: 'same-origin',
     });
     if (!res.ok) return [];
     const text = await res.text();
@@ -818,70 +803,6 @@ export async function fetchAndParseVidriftSubtitle(
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
-  }
-}
-
-async function hasValidSubtitleCuesFast(
-  trackUrl: string,
-  signal?: AbortSignal
-): Promise<boolean> {
-  const resolved = resolveVidriftUrl(trackUrl);
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), 2200);
-  try {
-    const res = await fetch(resolved, {
-      signal: controller.signal,
-      credentials: 'omit',
-    });
-    if (!res.ok) return false;
-    const reader = res.body?.getReader();
-    if (!reader) {
-      const full = await res.text();
-      return parseWebVttCues(full).length > 0;
-    }
-    const decoder = new TextDecoder();
-    let sample = '';
-    while (sample.length < 16384) {
-      const { done, value } = await reader.read();
-      if (value) sample += decoder.decode(value, { stream: !done });
-      if (/\d{1,2}:\d{2}(?::\d{2})?[.,]\d{2,3}\s*-->\s*\d{1,2}:\d{2}/.test(sample)) {
-        void reader.cancel().catch(() => {});
-        return true;
-      }
-      if (done) break;
-    }
-    void reader.cancel().catch(() => {});
-    return parseWebVttCues(sample).length > 0;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
-  }
-}
-
-function extractVidriftSubtitleTracks(html: string): VidriftSubtitleTrackMeta[] {
-  const match = html.match(/subtitleTracks\s*=\s*(\[[\s\S]*?\]);/);
-  if (!match) return [];
-  try {
-    const parsed = JSON.parse(match[1]);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((entry) => {
-        if (!entry || typeof entry !== 'object') return null;
-        const obj = entry as Record<string, unknown>;
-        const code = String(obj.code || '').trim();
-        const label = String(obj.label || code).trim();
-        const lang = String(obj.lang || '').trim().toLowerCase();
-        const url = String(obj.url || '').trim();
-        if (!code || !url) return null;
-        return { code, label, lang, url: resolveVidriftUrl(url) };
-      })
-      .filter((x): x is VidriftSubtitleTrackMeta => Boolean(x));
-  } catch {
-    return [];
   }
 }
 
@@ -905,6 +826,7 @@ export async function prepareServerPlayback(params: {
     server,
     season,
     episode,
+    attemptToken,
     brandName,
     startAtSec = 0,
     explicitStartParam = false,
@@ -933,114 +855,67 @@ export async function prepareServerPlayback(params: {
     throw new Error('Unknown server.');
   }
 
-  const path = isMovie
-    ? `/embed/movie/${id}`
-    : isAnime
-      ? `/embed/anilist/${id}/${episode}`
-      : `/embed/tv/${id}/${season}/${episode}`;
-  const vidriftLogoUrl =
-    typeof window !== 'undefined' && window.location.protocol === 'https:'
-      ? new URL('/assets/aistudio/zeostream_635152bf.png', window.location.origin).href
-      : '';
+  const kind = isMovie ? 'movie' : isAnime ? 'anilist' : 'tv';
   const cleanSub = String(preferredSubLang || 'en').trim().toLowerCase() || 'en';
-  const rawUrl = makeUrl('https://embed.vidrift.net', path, {
-    title: String(item.name || '').trim() || 'Stream',
-    brand: cleanBrand,
-    brandColor: playerBrandHex,
-    ...(vidriftLogoUrl ? { brandLogo: vidriftLogoUrl, watermark: 1 } : {}),
-    hide: allowVidriftDownload
-      ? 'server,next,episodes,subtitles,settings,lock,pip,cast,gradient,pausecard'
-      : 'server,next,episodes,subtitles,settings,lock,pip,cast,gradient,pausecard,download',
-    ...(allowVidriftDownload ? { download: 1 } : {}),
-    showTitle: 1,
-    uiScale: '0.85',
-    font: 'Montserrat',
-    sub: cleanSub,
-    ...(includeStart ? { t: cleanStart } : {}),
-  });
-  let targetUrl = rawUrl.replace(
-    /([?&]hide=)([^&]*)/,
-    (_, prefix: string, value: string) => `${prefix}${value.replace(/%2C/gi, ',')}`
-  );
+  const brandLogo = '/assets/aistudio/zeostream_635152bf.png';
 
-  // VidRift returns CORS-enabled HTTP 404 (e.g. "No TMDB mapping for AniList ... yet.") when unmapped
-  const probeController = new AbortController();
-  const onAbort = () => probeController.abort();
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => probeController.abort(), 4500);
-  let unavailable = false;
-  let embedHtml = '';
+  const timer = setTimeout(() => controller.abort(), 12000);
+
   try {
-    const res = await fetch(targetUrl, {
-      signal: probeController.signal,
-      credentials: 'omit',
+    const res = await fetch('/api/player/session', {
+      method: 'POST',
+      signal: controller.signal,
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        kind,
+        id,
+        season,
+        episode,
+        title: String(item.name || '').trim() || 'Stream',
+        brand: cleanBrand,
+        brandColor: playerBrandHex,
+        brandLogo,
+        sub: cleanSub,
+        start: includeStart ? cleanStart : 0,
+        allowDownload: allowVidriftDownload,
+        showTitle: true,
+        attemptToken,
+      }),
     });
-    if (res.status === 404 || res.status >= 500) {
-      unavailable = true;
-    } else if (res.ok) {
-      embedHtml = await res.text();
-      if (/no\s+tmdb\s+mapping|not\s+found|no\s+source|unavailable/i.test(embedHtml)) {
-        unavailable = true;
-      }
+
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      embedUrl?: string;
+      subtitleTracks?: VidriftSubtitleTrackMeta[];
+      verifiedSubCode?: string;
+      brokenSubCodes?: string[];
+    } | null;
+
+    if (!res.ok || !data?.ok || !data.embedUrl) {
+      throw new Error('Not available yet.');
     }
-  } catch {
+
+    return {
+      url: data.embedUrl,
+      subtitleTracks: Array.isArray(data.subtitleTracks) ? data.subtitleTracks : [],
+      verifiedSubCode: String(data.verifiedSubCode || cleanSub),
+      brokenSubCodes: Array.isArray(data.brokenSubCodes) ? data.brokenSubCodes : [],
+    };
+  } catch (err) {
     if (signal?.aborted) throw new Error('Aborted');
+    if (err instanceof Error && err.message === 'Not available yet.') throw err;
+    throw new Error('Not available yet.');
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
-
-  if (unavailable) {
-    throw new Error('Not available yet.');
-  }
-
-  const subtitleTracks = embedHtml ? extractVidriftSubtitleTracks(embedHtml) : [];
-  const brokenSubCodes: string[] = [];
-  let verifiedSubCode = cleanSub;
-
-  if (cleanSub !== 'off' && subtitleTracks.length > 0 && !signal?.aborted) {
-    const matchesPref = (t: VidriftSubtitleTrackMeta, p: string) =>
-      t.code.toLowerCase() === p ||
-      t.lang === p ||
-      t.code.toLowerCase().startsWith(`${p}-`);
-
-    const orderedCandidates = [
-      ...subtitleTracks.filter((t) => matchesPref(t, cleanSub)),
-      ...(cleanSub !== 'en'
-        ? subtitleTracks.filter((t) => !matchesPref(t, cleanSub) && matchesPref(t, 'en'))
-        : []),
-    ].slice(0, 4);
-
-    for (const candidate of orderedCandidates) {
-      if (signal?.aborted) break;
-      const valid = await hasValidSubtitleCuesFast(candidate.url, signal);
-      if (valid) {
-        verifiedSubCode = candidate.code;
-        break;
-      }
-      brokenSubCodes.push(candidate.code);
-    }
-
-    if (verifiedSubCode && verifiedSubCode !== cleanSub) {
-      try {
-        const updated = new URL(targetUrl);
-        updated.searchParams.set('sub', verifiedSubCode);
-        targetUrl = updated.href.replace(
-          /([?&]hide=)([^&]*)/,
-          (_, prefix: string, value: string) => `${prefix}${value.replace(/%2C/gi, ',')}`
-        );
-      } catch {
-        // Keep existing URL if URL rewrite fails
-      }
-    }
-  }
-
-  return {
-    url: targetUrl,
-    subtitleTracks,
-    verifiedSubCode,
-    brokenSubCodes,
-  };
 }
 
 export async function buildServerEmbedUrl(params: {

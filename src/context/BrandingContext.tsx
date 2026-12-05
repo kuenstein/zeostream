@@ -414,7 +414,7 @@ export const DEFAULT_BRANDING: AppBrandingConfig = {
   enabledServers: ['vidrift'],
   defaultServer: 'vidrift',
   serverLabels: {
-    vidrift: 'VidRift',
+    vidrift: 'zeoz.me',
   },
   heroBadgeText: '2026 Featured',
   showHeroCarousel: true,
@@ -533,8 +533,12 @@ export function normalizeBranding(raw: Partial<AppBrandingConfig> | null | undef
     : enabledServers[0];
 
   const rawLabels = (src.serverLabels || {}) as Record<string, unknown>;
+  const rawServerLabel = String(rawLabels.vidrift || '').trim().slice(0, 30);
   const serverLabels: Record<ServerKey, string> = {
-    vidrift: String(rawLabels.vidrift || d.serverLabels.vidrift).trim().slice(0, 30) || d.serverLabels.vidrift,
+    vidrift:
+      !rawServerLabel || rawServerLabel.toLowerCase() === 'vidrift'
+        ? d.serverLabels.vidrift
+        : rawServerLabel,
   };
 
   const fontPreset: FontPreset =

@@ -8,6 +8,7 @@ import { handleAdultApiRequest } from './api/_adultCore.ts';
 import { handleAdsApiRequest } from './api/_adsCore.ts';
 import { handleDramasApiRequest } from './api/_dramasCore.ts';
 import { handleKaraokeApiRequest } from './api/_karaokeCore.ts';
+import { handlePlayerApiRequest } from './api/_playerCore.ts';
 import { handleRegionalApiRequest } from './api/_regionalCore.ts';
 import { handleYoutubeApiRequest } from './api/_youtubeCore.ts';
 
@@ -41,6 +42,14 @@ async function startServer(): Promise<void> {
 
   app.use('/api/youtube', (req: Request, res: Response) => {
     void handleYoutubeApiRequest(req, res);
+  });
+
+  app.use('/api/player', (req: Request, res: Response) => {
+    void handlePlayerApiRequest(req, res);
+  });
+
+  app.get('/embed/v/:token', (req: Request, res: Response) => {
+    void handlePlayerApiRequest(req, res);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

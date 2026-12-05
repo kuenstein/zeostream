@@ -446,7 +446,7 @@ export function ManageUserAccessModal({
           <div className="py-4 px-3 rounded-xl bg-canvas border border-subtle text-xs text-secondary flex items-center gap-2.5">
             <ShieldCheck className="w-4 h-4 text-accent shrink-0" />
             <span>
-              Permanent Root Owner account has full governance, 18+, and VidRift Download access.
+              Permanent Root Owner account has full governance, 18+, and Player Download access.
             </span>
           </div>
         ) : (
@@ -515,10 +515,10 @@ export function ManageUserAccessModal({
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-primary flex items-center gap-1.5">
                   <Download className="w-3.5 h-3.5 text-accent shrink-0" />
-                  VidRift Download Button
+                  Player Download Button
                 </p>
                 <p className="text-xs text-secondary">
-                  Shows the VidRift download button in the main Watch &amp; 18+ players.
+                  Shows the download button inside the main Watch &amp; 18+ players.
                 </p>
               </div>
               <button
@@ -536,8 +536,8 @@ export function ManageUserAccessModal({
                 {busyUserKey === `vidriftDownloadEnabled:${userRow.uid}`
                   ? 'Saving…'
                   : userRow.vidriftDownloadEnabled
-                    ? 'VidRift · ON'
-                    : 'VidRift · OFF'}
+                    ? 'Download · ON'
+                    : 'Download · OFF'}
               </button>
             </div>
           </div>

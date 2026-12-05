@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createSignedPlayerEmbedUrl, verifyUpstreamPlayable } from './_playerCore.ts';
 
 const EPORNER_SEARCH_ENDPOINT = 'https://www.eporner.com/api/v2/video/search/';
 const WIKI_VMX_ENDPOINT =
@@ -309,6 +310,9 @@ function sanitizeFilmEmbedUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (trimmed.startsWith('/embed/v/') && !/[\s"'<>]/.test(trimmed)) {
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
@@ -894,37 +898,14 @@ function parseRuntimeMinutes(rawRuntime: string | undefined): { label: string; s
 
 function buildPrimaryFilmEmbedUrl(tmdbId?: number): string {
   if (tmdbId && Number.isSafeInteger(tmdbId) && tmdbId > 0) {
-    return sanitizeFilmEmbedUrl(`https://embed.vidrift.net/embed/movie/${tmdbId}`);
+    return createSignedPlayerEmbedUrl({ kind: 'movie', id: tmdbId });
   }
   return '';
 }
 
 async function verifyVidriftPlayable(tmdbId?: number): Promise<boolean> {
   if (!tmdbId || !Number.isSafeInteger(tmdbId) || tmdbId <= 0) return false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FILM_FETCH_TIMEOUT_MS);
-  try {
-    const resp = await fetch(`https://embed.vidrift.net/embed/movie/${tmdbId}`, {
-      headers: {
-        'User-Agent': 'ZeostreamWeb/1.0 (+https://zeostream.app)',
-      },
-      signal: controller.signal,
-    });
-    if (resp.status === 404 || resp.status >= 500) {
-      return false;
-    }
-    if (resp.ok) {
-      const body = await resp.text();
-      if (/no\s+tmdb\s+mapping|not\s+found|no\s+source|unavailable/i.test(body)) {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return true;
-  } finally {
-    clearTimeout(timer);
-  }
+  return verifyUpstreamPlayable('movie', tmdbId);
 }
 
 function setFilmMetaCached(key: string, item: SanitizedAdultVideo | null): void {

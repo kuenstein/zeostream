@@ -948,9 +948,18 @@ export function WatchPage() {
 
   const sendVidriftCommand = useCallback((payload: Record<string, unknown>) => {
     try {
-      vidriftIframeRef.current?.contentWindow?.postMessage(payload, 'https://embed.vidrift.net');
+      const normalizedType =
+        payload.type === 'vidrift:get-state'
+          ? 'zeoz:get-state'
+          : payload.type === 'vidrift:set'
+            ? 'zeoz:set'
+            : payload.type;
+      vidriftIframeRef.current?.contentWindow?.postMessage(
+        { ...payload, type: normalizedType },
+        window.location.origin
+      );
     } catch {
-      // Ignore cross-origin postMessage hiccup
+      // Ignore postMessage hiccup
     }
   }, []);
 
@@ -1060,14 +1069,10 @@ export function WatchPage() {
 
   // PostMessage listener for detected player failure, subtitle state/auto-recovery & auto-next end detection
   useEffect(() => {
-    const knownEmbedOrigins = new Set([
-      'https://embed.vidrift.net',
-    ]);
-
     const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       if (!event.data || typeof event.data !== 'object') return;
       if (
-        event.origin === window.location.origin &&
         event.data.type === 'HS_PLAYER_FAILED' &&
         event.data.attempt === attemptTokenRef.current
       ) {
@@ -1083,10 +1088,8 @@ export function WatchPage() {
         return;
       }
 
-      if (!knownEmbedOrigins.has(event.origin)) return;
-
       const raw = event.data as Record<string, unknown>;
-      if (raw.type === 'vidrift:command-error') {
+      if (raw.type === 'zeoz:command-error' || raw.type === 'vidrift:command-error') {
         if (raw.reason === 'click-required') {
           vidriftTriedSubsRef.current.clear();
           vidriftCommandBlockedRef.current = true;
@@ -1097,7 +1100,7 @@ export function WatchPage() {
         return;
       }
 
-      if (raw.type === 'vidrift:state') {
+      if (raw.type === 'zeoz:state' || raw.type === 'vidrift:state') {
         vidriftStateReceivedRef.current = true;
         const rawSubs = Array.isArray(raw.subtitles) ? raw.subtitles : [];
         const normalizedSubs = rawSubs
@@ -1247,12 +1250,13 @@ export function WatchPage() {
       const curTime = Number(nested.currentTime ?? nested.time ?? 0);
       const durTime = Number(nested.duration ?? 0);
 
-      if (evtName === 'vidrift:paused') {
+      if (evtName === 'zeoz:paused' || evtName === 'vidrift:paused') {
         setVidriftPaused(true);
       }
 
       if (
         evtName === 'play' ||
+        evtName === 'zeoz:unpaused' ||
         evtName === 'vidrift:unpaused' ||
         (evtName === 'timeupdate' && curTime > 0 && durTime <= 0)
       ) {
@@ -1260,11 +1264,11 @@ export function WatchPage() {
         setStatusMessage(`${serverLabels[activeServer]} playing.`);
         setVidriftPaused(false);
         setVidriftHasStarted(true);
-        if (evtName === 'play' || evtName === 'vidrift:unpaused') {
+        if (evtName === 'play' || evtName === 'zeoz:unpaused' || evtName === 'vidrift:unpaused') {
           vidriftTriedSubsRef.current.clear();
           vidriftCommandBlockedRef.current = false;
         }
-        sendVidriftCommand({ type: 'vidrift:get-state' });
+        sendVidriftCommand({ type: 'zeoz:get-state' });
       }
 
       const nearEnd = durTime > 30 && curTime > 0 && durTime - curTime <= 1.5;
@@ -1577,7 +1581,7 @@ export function WatchPage() {
                 <div className={lightsDimmed ? 'relative z-40' : ''}>
                   <div
                     ref={playerContainerRef}
-                    className="w-full rounded-t-xl sm:rounded-t-2xl overflow-hidden bg-black border border-subtle flex flex-col shadow-2xl"
+                    className="w-full rounded-xl sm:rounded-2xl overflow-hidden bg-black border border-subtle flex flex-col shadow-2xl"
                   >
                     {/* Player Top Bar */}
                     <div className="flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2.5 bg-[#09090D] border-b border-white/10 shrink-0">
@@ -1784,334 +1788,6 @@ export function WatchPage() {
                     </div>
                   </div>
 
-                  {/* Attached Player Action Strip (matches reference bar under player) */}
-                  <div className="rounded-b-xl sm:rounded-b-2xl bg-surface border-x border-b border-subtle px-2.5 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5">
-                      {item.category !== 'Movies' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setAutoPlayNext((v) => !v)}
-                            className={`inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg border text-[11px] sm:text-xs font-semibold cursor-pointer transition-colors ${
-                              autoPlayNext
-                                ? 'bg-accent/15 border-accent/60 text-accent'
-                                : 'bg-elevated/70 border-subtle text-muted hover:text-primary'
-                            }`}
-                          >
-                            <span>Auto-Next: {autoPlayNext ? 'On' : 'Off'}</span>
-                          </button>
-
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={!hasPrevEpisode}
-                              onClick={goToPrevEpisode}
-                              className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg bg-elevated/70 hover:bg-elevated border border-subtle text-[11px] sm:text-xs font-semibold text-primary disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                            >
-                              <SkipBack className="w-3 h-3" />
-                              <span>Prev</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!hasNextEpisode}
-                              onClick={goToNextEpisode}
-                              className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg bg-elevated/70 hover:bg-elevated border border-subtle text-[11px] sm:text-xs font-semibold text-primary disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                            >
-                              <span>Next</span>
-                              <SkipForward className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                      {item.category !== 'AI Dramas' &&
-                        activeServer === 'vidrift' &&
-                        embedUrl && (
-                          <>
-                            <div className="inline-flex items-center gap-1 min-h-[30px] px-2 rounded-lg bg-elevated/80 border border-subtle text-[11px] font-semibold text-primary">
-                              <Subtitles className="w-3.5 h-3.5 text-accent shrink-0" />
-                              <select
-                                aria-label="Switch subtitle track"
-                                value={vidriftActiveSub}
-                                disabled={vidriftSubtitles.length === 0}
-                                onChange={(e) => handleSelectVidriftSubtitle(e.target.value)}
-                                className="bg-transparent text-[11px] font-semibold text-primary focus:outline-none cursor-pointer max-w-[135px] sm:max-w-[175px] disabled:opacity-60"
-                              >
-                                {vidriftSubtitles.length === 0 ? (
-                                  <option value="off" className="bg-[#12141E] text-white">
-                                    Subtitles: Loading…
-                                  </option>
-                                ) : (
-                                  vidriftSubtitles.map((sub) => (
-                                    <option
-                                      key={sub.value}
-                                      value={sub.value}
-                                      className="bg-[#12141E] text-white"
-                                    >
-                                      {sub.value === 'off' ? 'Subtitles: Off' : sub.label}
-                                    </option>
-                                  ))
-                                )}
-                              </select>
-                            </div>
-
-                            <div ref={playerControlsRef} className="relative">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  sendVidriftCommand({ type: 'vidrift:get-state' });
-                                  setPlayerControlsOpen((v) => !v);
-                                }}
-                                aria-expanded={playerControlsOpen}
-                                className={`inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                                  playerControlsOpen
-                                    ? 'bg-accent/15 border-accent text-accent'
-                                    : 'bg-elevated/70 hover:bg-elevated border-subtle hover:border-accent/60 text-primary'
-                                }`}
-                              >
-                                <SlidersHorizontal className="w-3.5 h-3.5 text-accent shrink-0" />
-                                <span>Audio &amp; Quality</span>
-                              </button>
-
-                              {playerControlsOpen && (
-                                <div className="absolute right-0 bottom-full mb-2 z-50 w-[290px] sm:w-[320px] rounded-xl bg-[#10121B] border border-strong shadow-2xl p-3 space-y-3 text-left">
-                                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-subtle">
-                                    <span className="text-xs font-bold text-primary">
-                                      Player Audio, Quality &amp; CC
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setPlayerControlsOpen(false)}
-                                      aria-label="Close player audio controls"
-                                      className="p-1 rounded-lg text-muted hover:text-primary hover:bg-elevated cursor-pointer"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-
-                                  {/* Player Volume & Mute */}
-                                  <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between text-[11px]">
-                                      <span className="font-semibold text-secondary">
-                                        Player Volume
-                                      </span>
-                                      <span className="font-mono text-accent tabular-nums">
-                                        {vidriftMuted ? 'Muted' : `${Math.round(vidriftVolume * 100)}%`}
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const nextMuted = !vidriftMuted;
-                                          setVidriftMuted(nextMuted);
-                                          sendVidriftCommand({ type: 'vidrift:set', muted: nextMuted });
-                                        }}
-                                        aria-label={vidriftMuted ? 'Unmute player' : 'Mute player'}
-                                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-elevated border border-subtle text-primary hover:border-accent/60 cursor-pointer shrink-0"
-                                      >
-                                        {vidriftMuted || vidriftVolume === 0 ? (
-                                          <VolumeX className="w-3.5 h-3.5 text-cta" />
-                                        ) : (
-                                          <Volume2 className="w-3.5 h-3.5 text-accent" />
-                                        )}
-                                      </button>
-                                      <input
-                                        type="range"
-                                        min={0}
-                                        max={1}
-                                        step={0.05}
-                                        value={vidriftMuted ? 0 : vidriftVolume}
-                                        onChange={(e) => {
-                                          const nextVol = Number(e.target.value);
-                                          setVidriftVolume(nextVol);
-                                          setVidriftMuted(nextVol === 0);
-                                          sendVidriftCommand({
-                                            type: 'vidrift:set',
-                                            volume: nextVol,
-                                            muted: nextVol === 0,
-                                          });
-                                        }}
-                                        className="w-full accent-[#ffb020] cursor-pointer"
-                                      />
-                                    </div>
-                                  </div>
-
-                                  {/* Quality Switcher */}
-                                  {vidriftQualities.length > 0 && (
-                                    <div className="space-y-1">
-                                      <label className="block text-[11px] font-semibold text-secondary">
-                                        Video Quality
-                                      </label>
-                                      <select
-                                        value={vidriftActiveQuality}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setVidriftActiveQuality(val);
-                                          sendVidriftCommand({
-                                            type: 'vidrift:set',
-                                            quality: val,
-                                          });
-                                        }}
-                                        className="w-full min-h-[32px] px-2.5 rounded-lg bg-canvas border border-strong text-xs text-primary"
-                                      >
-                                        {vidriftQualities.map((q) => (
-                                          <option key={q.value} value={q.value}>
-                                            {q.label}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                  )}
-
-                                  {/* Audio Track Switcher */}
-                                  {vidriftAudios.length > 1 && (
-                                    <div className="space-y-1">
-                                      <label className="block text-[11px] font-semibold text-secondary">
-                                        Audio Track
-                                      </label>
-                                      <select
-                                        value={vidriftActiveAudio}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setVidriftActiveAudio(val);
-                                          sendVidriftCommand({
-                                            type: 'vidrift:set',
-                                            audio: Number(val),
-                                          });
-                                        }}
-                                        className="w-full min-h-[32px] px-2.5 rounded-lg bg-canvas border border-strong text-xs text-primary"
-                                      >
-                                        {vidriftAudios.map((a) => (
-                                          <option key={a.value} value={a.value}>
-                                            {a.label}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                  )}
-
-                                  {/* Subtitle Sync & Size */}
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <div className="space-y-1">
-                                      <span className="block text-[11px] font-semibold text-secondary">
-                                        CC Sync ({vidriftSubOffset > 0 ? `+${vidriftSubOffset}s` : `${vidriftSubOffset}s`})
-                                      </span>
-                                      <div className="grid grid-cols-3 gap-1">
-                                        {[-0.5, 0, 0.5].map((delta) => (
-                                          <button
-                                            key={delta}
-                                            type="button"
-                                            onClick={() => {
-                                              const next =
-                                                delta === 0
-                                                  ? 0
-                                                  : Math.round((vidriftSubOffset + delta) * 10) / 10;
-                                              setVidriftSubOffset(next);
-                                              sendVidriftCommand({
-                                                type: 'vidrift:set',
-                                                subtitleOffset: next,
-                                              });
-                                            }}
-                                            className="min-h-[28px] rounded-md bg-elevated border border-subtle hover:border-accent/60 text-[10.5px] font-mono text-primary cursor-pointer"
-                                          >
-                                            {delta === 0 ? '0s' : delta > 0 ? '+0.5' : '-0.5'}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    </div>
-
-                                    <div className="space-y-1">
-                                      <span className="block text-[11px] font-semibold text-secondary">
-                                        CC Size
-                                      </span>
-                                      <select
-                                        aria-label="Subtitle text size"
-                                        value={vidriftSubSize}
-                                        onChange={(e) => {
-                                          const size = Number(e.target.value);
-                                          setVidriftSubSize(size);
-                                          sendVidriftCommand({
-                                            type: 'vidrift:set',
-                                            subtitleStyle: { size },
-                                          });
-                                        }}
-                                        className="w-full min-h-[28px] px-2 rounded-md bg-canvas border border-strong text-[11px] text-primary"
-                                      >
-                                        {[85, 100, 125, 150].map((sz) => (
-                                          <option key={sz} value={sz}>
-                                            {sz}%
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                  </div>
-
-                                  {/* Playback Speed */}
-                                  <div className="space-y-1">
-                                    <span className="block text-[11px] font-semibold text-secondary">
-                                      Playback Speed
-                                    </span>
-                                    <div className="grid grid-cols-5 gap-1">
-                                      {[0.75, 1, 1.25, 1.5, 2].map((spd) => (
-                                        <button
-                                          key={spd}
-                                          type="button"
-                                          onClick={() => {
-                                            setVidriftSpeed(spd);
-                                            sendVidriftCommand({
-                                              type: 'vidrift:set',
-                                              speed: spd,
-                                            });
-                                          }}
-                                          className={`min-h-[28px] rounded-md border text-[10.5px] font-mono cursor-pointer transition-colors ${
-                                            vidriftSpeed === spd
-                                              ? 'bg-accent border-accent text-accent-contrast font-bold'
-                                              : 'bg-elevated border-subtle text-secondary hover:text-primary'
-                                          }`}
-                                        >
-                                          {spd}×
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          </>
-                        )}
-
-                      <button
-                        type="button"
-                        onClick={() => setTheaterMode((v) => !v)}
-                        title={theaterMode ? 'Exit theater view' : 'Theater view'}
-                        className={`hidden lg:inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold uppercase tracking-wider cursor-pointer transition-colors ${
-                          theaterMode
-                            ? 'bg-accent/15 border-accent text-accent'
-                            : 'bg-elevated/70 border-subtle text-secondary hover:text-primary'
-                        }`}
-                      >
-                        <RectangleHorizontal className="w-3.5 h-3.5" />
-                        <span>Theater</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setLightsDimmed((v) => !v)}
-                        title={lightsDimmed ? 'Turn lights on' : 'Dim surrounding lights'}
-                        className={`inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold uppercase tracking-wider cursor-pointer transition-colors ${
-                          lightsDimmed
-                            ? 'bg-accent text-accent-contrast border-accent'
-                            : 'bg-elevated/70 border-subtle text-secondary hover:text-primary'
-                        }`}
-                      >
-                        <Lightbulb className="w-3.5 h-3.5" />
-                        <span>Light</span>
-                      </button>
-                    </div>
-                  </div>
                 </div>
 
                 {/* Now Watching & Server / Source Dock (matches reference split bottom dock) */}

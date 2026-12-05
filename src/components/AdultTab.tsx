@@ -29,12 +29,12 @@ import {
   subscribeMyAdultAccessRequest,
 } from '../services/adultAccess';
 import {
-  buildAdultFilmEmbedUrl,
   fetchAdultFilms,
   fetchAdultVideos,
   formatAdultViews,
   getAvailableAdultFilmServers,
   parseAdultKeywords,
+  prepareAdultFilmPlayback,
   sanitizeEpornerHttpsUrl,
 } from '../services/adultService';
 import { SERVER_LABELS } from '../services/playback';
@@ -294,6 +294,9 @@ export function AdultTab({ onCancelBack }: AdultTabProps) {
   const [selectedVideo, setSelectedVideo] = useState<AdultVideoItem | null>(null);
   const [activeFilmServer, setActiveFilmServer] = useState<ServerKey>('vidrift');
   const [playerReloadKey, setPlayerReloadKey] = useState(0);
+  const [filmEmbedUrl, setFilmEmbedUrl] = useState('');
+  const [filmEmbedLoading, setFilmEmbedLoading] = useState(false);
+  const [filmEmbedError, setFilmEmbedError] = useState(false);
 
   const gridTopRef = useRef<HTMLDivElement>(null);
   const searchDebounceRef = useRef<number | null>(null);
@@ -613,18 +616,49 @@ export function AdultTab({ onCancelBack }: AdultTabProps) {
     [videos]
   );
 
+  useEffect(() => {
+    if (!selectedVideo || selectedVideo.mediaKind !== 'film') {
+      setFilmEmbedUrl('');
+      setFilmEmbedLoading(false);
+      setFilmEmbedError(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setFilmEmbedLoading(true);
+    setFilmEmbedError(false);
+    setFilmEmbedUrl('');
+
+    prepareAdultFilmPlayback({
+      film: selectedVideo,
+      server: activeFilmServer,
+      brandName: branding.appName,
+      allowVidriftDownload: canDownloadVidrift,
+      signal: controller.signal,
+    })
+      .then((url) => {
+        if (controller.signal.aborted) return;
+        setFilmEmbedUrl(url);
+        setFilmEmbedLoading(false);
+        setFilmEmbedError(!url);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setFilmEmbedUrl('');
+        setFilmEmbedLoading(false);
+        setFilmEmbedError(true);
+      });
+
+    return () => controller.abort();
+  }, [selectedVideo, activeFilmServer, branding.appName, canDownloadVidrift, playerReloadKey]);
+
   const safeEmbedUrl = useMemo(() => {
     if (!selectedVideo) return '';
     if (selectedVideo.mediaKind === 'film') {
-      return buildAdultFilmEmbedUrl(
-        selectedVideo,
-        activeFilmServer,
-        branding.appName,
-        canDownloadVidrift
-      );
+      return filmEmbedUrl;
     }
     return sanitizeEpornerHttpsUrl(selectedVideo.embed);
-  }, [selectedVideo, activeFilmServer, branding.appName, canDownloadVidrift]);
+  }, [selectedVideo, filmEmbedUrl]);
 
   // Wait for auth and account permissions hydration before displaying lock or catalog
   if (!authReady || (user && !accountLoaded)) {
@@ -1162,28 +1196,35 @@ export function AdultTab({ onCancelBack }: AdultTabProps) {
             </div>
 
             <div className="relative w-full aspect-video bg-black">
-              {safeEmbedUrl ? (
+              {selectedVideo.mediaKind === 'film' && filmEmbedLoading ? (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 text-sm text-secondary p-6 text-center">
+                  <Loader2 className="w-7 h-7 animate-spin text-accent" />
+                  <span>Preparing secure player…</span>
+                </div>
+              ) : safeEmbedUrl ? (
                 <>
                   <iframe
-                    key={`${selectedVideo.id}-${activeFilmServer}-${playerReloadKey}`}
+                    key={`${selectedVideo.id}-${activeFilmServer}-${playerReloadKey}-${safeEmbedUrl}`}
                     src={safeEmbedUrl}
                     title={selectedVideo.title}
                     className="w-full h-full border-0"
                     frameBorder="0"
                     allowFullScreen
                     allow="autoplay; fullscreen; picture-in-picture"
-                    referrerPolicy="no-referrer"
+                    referrerPolicy={selectedVideo.mediaKind === 'film' ? 'origin' : 'no-referrer'}
                   />
-                  <img
-                    src="/assets/aistudio/zeostream_635152bf.png"
-                    alt=""
-                    aria-hidden="true"
-                    className="pointer-events-none select-none absolute top-3 right-3 z-10 h-4 sm:h-5 w-auto opacity-80 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]"
-                  />
+                  {selectedVideo.mediaKind !== 'film' && (
+                    <img
+                      src="/assets/aistudio/zeostream_635152bf.png"
+                      alt=""
+                      aria-hidden="true"
+                      className="pointer-events-none select-none absolute top-3 right-3 z-10 h-4 sm:h-5 w-auto opacity-80 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]"
+                    />
+                  )}
                 </>
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-sm text-secondary p-6 text-center">
-                  This stream could not be loaded safely.
+                  {filmEmbedError ? 'Not available yet.' : 'This stream could not be loaded safely.'}
                 </div>
               )}
             </div>

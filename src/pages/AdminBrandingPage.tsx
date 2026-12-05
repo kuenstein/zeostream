@@ -39,7 +39,7 @@ import { SERVER_ORDER } from '../services/playback';
 import { AppBrandingConfig, FontPreset, ServerKey } from '../types/anime';
 
 const SERVER_DESCRIPTIONS: Record<ServerKey, string> = {
-  vidrift: 'Primary VidRift server for Movies, TV Series & Anime',
+  vidrift: 'Primary zeoz.me server for Movies, TV Series & Anime',
 };
 
 export function AdminBrandingPage() {

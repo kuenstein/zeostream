@@ -19,10 +19,6 @@ const ALLOWED_IMAGE_HOSTS = [
   'eporner.com',
 ];
 
-const ALLOWED_FILM_EMBED_ORIGINS = new Set([
-  'https://embed.vidrift.net',
-]);
-
 export function sanitizeEpornerHttpsUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -60,11 +56,13 @@ export function sanitizeAdultEmbedUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (trimmed.startsWith('/embed/v/') && !/[\s"'<>]/.test(trimmed)) {
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
     if (
-      ALLOWED_FILM_EMBED_ORIGINS.has(parsed.origin) ||
       parsed.hostname === 'eporner.com' ||
       parsed.hostname.endsWith('.eporner.com')
     ) {
@@ -113,10 +111,8 @@ function normalizeVideoList(rawVideos: unknown, queryHint = ''): AdultVideoItem[
       const poster =
         sanitizeAdultImageUrl(entry.poster) || sanitizeAdultImageUrl(thumbObj.src);
       const backdrop = sanitizeAdultImageUrl(entry.backdrop) || poster;
-      const embed =
-        sanitizeAdultEmbedUrl(entry.embed) ||
-        (tmdbId ? `https://embed.vidrift.net/embed/movie/${tmdbId}` : '');
-      if (!embed) continue;
+      const embed = sanitizeAdultEmbedUrl(entry.embed);
+      if (!embed && !tmdbId) continue;
 
       items.push({
         id,
@@ -407,41 +403,53 @@ export function getAvailableAdultFilmServers(
   return filtered.length > 0 ? filtered : candidateList;
 }
 
-export function buildAdultFilmEmbedUrl(
-  film: AdultVideoItem,
-  server: ServerKey,
-  brandName = 'ZeoStream',
-  allowVidriftDownload = false
-): string {
-  const tmdbId = film.tmdbId && Number.isSafeInteger(film.tmdbId) && film.tmdbId > 0 ? film.tmdbId : null;
+export async function prepareAdultFilmPlayback(params: {
+  film: AdultVideoItem;
+  server: ServerKey;
+  brandName?: string;
+  allowVidriftDownload?: boolean;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { film, server, brandName = 'ZeoStream', allowVidriftDownload = false, signal } = params;
+  const tmdbId =
+    film.tmdbId && Number.isSafeInteger(film.tmdbId) && film.tmdbId > 0 ? film.tmdbId : null;
   if (!tmdbId || server !== 'vidrift') return '';
 
-  const playerBrandHex = 'ffb020';
   const cleanBrand = String(brandName || 'ZeoStream').trim() || 'ZeoStream';
+  const res = await fetch('/api/player/session', {
+    method: 'POST',
+    signal,
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      kind: 'movie',
+      id: tmdbId,
+      title: film.title || 'Stream',
+      brand: cleanBrand,
+      brandColor: 'ffb020',
+      brandLogo: '/assets/aistudio/zeostream_635152bf.png',
+      sub: 'en',
+      allowDownload: allowVidriftDownload,
+      showTitle: true,
+    }),
+  });
 
-  const url = new URL(`https://embed.vidrift.net/embed/movie/${tmdbId}`);
-  url.searchParams.set('title', film.title || 'Stream');
-  url.searchParams.set('brand', cleanBrand);
-  url.searchParams.set('brandColor', playerBrandHex);
-  url.searchParams.set(
-    'hide',
-    allowVidriftDownload
-      ? 'server,next,episodes,subtitles,settings,lock,pip,cast,gradient,pausecard'
-      : 'server,next,episodes,subtitles,settings,lock,pip,cast,gradient,pausecard,download'
-  );
-  if (allowVidriftDownload) {
-    url.searchParams.set('download', '1');
+  const data = (await res.json().catch(() => null)) as { ok?: boolean; embedUrl?: string } | null;
+  if (!res.ok || !data?.ok || !data.embedUrl) {
+    throw new Error('Not available yet.');
   }
-  url.searchParams.set('showTitle', '1');
-  url.searchParams.set('uiScale', '0.85');
-  url.searchParams.set('font', 'Montserrat');
-  url.searchParams.set('sub', 'en');
-  return sanitizeAdultEmbedUrl(
-    url.href.replace(
-      /([?&]hide=)([^&]*)/,
-      (_, prefix: string, value: string) => `${prefix}${value.replace(/%2C/gi, ',')}`
-    )
-  );
+  return sanitizeAdultEmbedUrl(data.embedUrl);
+}
+
+export function buildAdultFilmEmbedUrl(
+  film: AdultVideoItem,
+  server: ServerKey
+): string {
+  if (server !== 'vidrift') return '';
+  return sanitizeAdultEmbedUrl(film.embed);
 }
 
 export function formatAdultViews(views: number): string {

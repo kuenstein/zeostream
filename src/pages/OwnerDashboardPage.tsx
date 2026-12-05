@@ -582,7 +582,7 @@ export function OwnerDashboardPage() {
       );
       setFeedback({
         type: 'ok',
-        text: `VidRift Download ${nextValue ? 'enabled' : 'disabled'} for ${row.displayName}.`,
+        text: `Player Download ${nextValue ? 'enabled' : 'disabled'} for ${row.displayName}.`,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
@@ -1837,7 +1837,7 @@ export function OwnerDashboardPage() {
                           User Accounts &amp; Permissions
                         </h2>
                         <p className="text-xs text-secondary mt-0.5">
-                          Search members, manage admin/mod/18+/VidRift roles, or adjust wallet balances via popup controls.
+                          Search members, manage admin/mod/18+/download roles, or adjust wallet balances via popup controls.
                         </p>
                       </div>
 
@@ -1860,7 +1860,7 @@ export function OwnerDashboardPage() {
                           ['all', `All (${usersList.length})`],
                           ['admins', 'Admins'],
                           ['adult', '18+ Enabled'],
-                          ['vidrift', 'VidRift DL'],
+                          ['vidrift', 'Player DL'],
                           ['deleted', `Deleted (${deletedUsers.length})`],
                         ] as const
                       ).map(([key, label]) => (
@@ -1942,7 +1942,7 @@ export function OwnerDashboardPage() {
                               if (row.isOwnerEmail) flags.push('Root Owner');
                               else if (row.isGrantedAdmin) flags.push('App Admin');
                               if (row.adultContentEnabled) flags.push('18+');
-                              if (row.vidriftDownloadEnabled) flags.push('VidRift DL');
+                              if (row.vidriftDownloadEnabled) flags.push('Player DL');
 
                               return (
                                 <tr key={row.uid} className="hover:bg-surface/50 transition-colors">
