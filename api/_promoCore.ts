@@ -19,12 +19,25 @@ export type PromoPermissionStatus =
   | 'owner_approved'
   | 'blocked';
 
+export type PromoProviderId = 'anilist' | 'tmdb' | 'cinemeta';
+
+export interface PromoProviderAttributionRule {
+  required: boolean;
+  includeInCaption: boolean;
+  includeSourceUrl: boolean;
+  attributionText: string;
+  sourceUrl: string;
+}
+
+export type PromoProviderAttributionMap = Record<PromoProviderId, PromoProviderAttributionRule>;
+
 export interface PromoConfigState {
   dashboardEnabled: boolean;
   emergencyStop: boolean;
   categories: PromoCategory[];
   intervalMinutes: number;
   cooldownDays: number;
+  providerAttribution: PromoProviderAttributionMap;
   updatedAtMs: number;
   updatedBy: string;
 }
@@ -42,6 +55,7 @@ export interface PromoReservationRecord {
   titleId: string;
   title: string;
   category: PromoCategory;
+  provider?: PromoProviderId;
   releaseYear: string;
   destinationUrl: string;
   originalPosterUrl: string;
@@ -60,6 +74,7 @@ export interface PromoHistoryRecord {
   titleId: string;
   title: string;
   category: PromoCategory;
+  provider?: PromoProviderId;
   releaseYear: string;
   reservationId: string;
   facebookPostId: string;
@@ -101,6 +116,7 @@ export interface PromoCatalogItem {
   contentId: string;
   title: string;
   category: PromoCategory;
+  provider: PromoProviderId;
   releaseYear: string;
   genres: string[];
   genresText: string;
@@ -111,6 +127,7 @@ export interface PromoCatalogItem {
   slug: string;
   promotionalImagePermissionStatus: PromoPermissionStatus;
   requiredSourceAttribution: string;
+  attributionRequired: boolean;
   approved: boolean;
   blocked: boolean;
   lastPromotedAtMs: number | null;
@@ -134,6 +151,7 @@ export interface PromoSelectedPayload {
   contentId: string;
   title: string;
   category: PromoCategory;
+  provider: PromoProviderId;
   releaseYear: string;
   genres: string[];
   synopsis: string;
@@ -143,6 +161,7 @@ export interface PromoSelectedPayload {
   destinationUrl: string;
   promotionalImagePermissionStatus: PromoPermissionStatus;
   requiredSourceAttribution: string;
+  attributionRequired: boolean;
   reservationId: string;
   idempotencyKey: string;
   testMode: boolean;
@@ -151,7 +170,9 @@ export interface PromoSelectedPayload {
 }
 
 const APP_OWNER_EMAIL = 'kuenstein@gmail.com';
+const PROMO_CANONICAL_DESTINATION_URL = 'https://www.zeoz.me';
 const SUPPORTED_CATEGORIES: readonly PromoCategory[] = ['Anime', 'TV Series', 'Movies'];
+const SUPPORTED_PROVIDERS: readonly PromoProviderId[] = ['anilist', 'tmdb', 'cinemeta'];
 const ANILIST_URL = 'https://graphql.anilist.co';
 const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 const TMDB_BASE = 'https://api.themoviedb.org/3';
@@ -734,6 +755,166 @@ function verifyPosterSignature(urlObj: URL, signingSecret: string): PosterSignat
   return { titleId, category, resId, img, exp };
 }
 
+// ---------------- PROVIDER ATTRIBUTION CONFIGURATION ----------------
+
+function sanitizeAttributionText(raw: unknown): string {
+  return String(raw == null ? '' : raw)
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+function sanitizeHttpsSourceUrl(raw: unknown): string {
+  const s = String(raw == null ? '' : raw).trim().slice(0, 240);
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === 'https:' ? parsed.toString().replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function getBaselineProviderAttribution(): PromoProviderAttributionMap {
+  return {
+    anilist: {
+      required: false,
+      includeInCaption: false,
+      includeSourceUrl: false,
+      attributionText: '',
+      sourceUrl: '',
+    },
+    tmdb: {
+      required: true,
+      includeInCaption: true,
+      includeSourceUrl: false,
+      attributionText: 'This product uses the TMDB API but is not endorsed or certified by TMDB.',
+      sourceUrl: '',
+    },
+    cinemeta: {
+      required: false,
+      includeInCaption: false,
+      includeSourceUrl: false,
+      attributionText: '',
+      sourceUrl: '',
+    },
+  };
+}
+
+function mergeProviderAttributionRule(
+  base: PromoProviderAttributionRule,
+  patch: Partial<PromoProviderAttributionRule> | null | undefined
+): PromoProviderAttributionRule {
+  if (!patch || typeof patch !== 'object') return { ...base };
+  const required = typeof patch.required === 'boolean' ? patch.required : base.required;
+  const includeInCaption =
+    typeof patch.includeInCaption === 'boolean' ? patch.includeInCaption : required;
+  const includeSourceUrl =
+    typeof patch.includeSourceUrl === 'boolean' ? patch.includeSourceUrl : base.includeSourceUrl;
+  const attributionText =
+    patch.attributionText !== undefined ? sanitizeAttributionText(patch.attributionText) : base.attributionText;
+  const sourceUrl =
+    patch.sourceUrl !== undefined ? sanitizeHttpsSourceUrl(patch.sourceUrl) : base.sourceUrl;
+
+  return {
+    required,
+    includeInCaption: required && includeInCaption,
+    includeSourceUrl: required && includeSourceUrl && Boolean(sourceUrl),
+    attributionText: required ? attributionText : '',
+    sourceUrl: required && includeSourceUrl ? sourceUrl : '',
+  };
+}
+
+function applyEnvAttributionOverrides(rules: PromoProviderAttributionMap): PromoProviderAttributionMap {
+  const next: PromoProviderAttributionMap = {
+    anilist: { ...rules.anilist },
+    tmdb: { ...rules.tmdb },
+    cinemeta: { ...rules.cinemeta },
+  };
+
+  const jsonEnv = (process.env.PROMO_PROVIDER_ATTRIBUTION_JSON || '').trim();
+  if (jsonEnv) {
+    try {
+      const parsed = JSON.parse(jsonEnv) as Record<string, Partial<PromoProviderAttributionRule>>;
+      if (parsed && typeof parsed === 'object') {
+        for (const provider of SUPPORTED_PROVIDERS) {
+          if (parsed[provider]) {
+            next[provider] = mergeProviderAttributionRule(next[provider], parsed[provider]);
+          }
+        }
+      }
+    } catch {
+      // ignore malformed env JSON override
+    }
+  }
+
+  for (const provider of SUPPORTED_PROVIDERS) {
+    const upper = provider.toUpperCase();
+    const reqEnv = process.env[`PROMO_ATTRIBUTION_${upper}_REQUIRED`];
+    const capEnv = process.env[`PROMO_ATTRIBUTION_${upper}_INCLUDE_IN_CAPTION`];
+    const urlFlagEnv = process.env[`PROMO_ATTRIBUTION_${upper}_INCLUDE_URL`];
+    const textEnv = process.env[`PROMO_ATTRIBUTION_${upper}_TEXT`];
+    const urlEnv = process.env[`PROMO_ATTRIBUTION_${upper}_URL`];
+
+    const patch: Partial<PromoProviderAttributionRule> = {};
+    if (reqEnv !== undefined && reqEnv.trim() !== '') {
+      patch.required = reqEnv.trim().toLowerCase() === 'true';
+    }
+    if (capEnv !== undefined && capEnv.trim() !== '') {
+      patch.includeInCaption = capEnv.trim().toLowerCase() === 'true';
+    }
+    if (urlFlagEnv !== undefined && urlFlagEnv.trim() !== '') {
+      patch.includeSourceUrl = urlFlagEnv.trim().toLowerCase() === 'true';
+    }
+    if (textEnv !== undefined) {
+      patch.attributionText = textEnv;
+    }
+    if (urlEnv !== undefined) {
+      patch.sourceUrl = urlEnv;
+      if (urlFlagEnv === undefined && urlEnv.trim()) {
+        patch.includeSourceUrl = true;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      next[provider] = mergeProviderAttributionRule(next[provider], patch);
+    }
+  }
+
+  return next;
+}
+
+function getEffectiveProviderAttribution(
+  stored?: Partial<Record<PromoProviderId, Partial<PromoProviderAttributionRule>>> | null
+): PromoProviderAttributionMap {
+  const baseline = getBaselineProviderAttribution();
+  const merged: PromoProviderAttributionMap = {
+    anilist: stored?.anilist ? mergeProviderAttributionRule(baseline.anilist, stored.anilist) : baseline.anilist,
+    tmdb: stored?.tmdb ? mergeProviderAttributionRule(baseline.tmdb, stored.tmdb) : baseline.tmdb,
+    cinemeta: stored?.cinemeta ? mergeProviderAttributionRule(baseline.cinemeta, stored.cinemeta) : baseline.cinemeta,
+  };
+  return applyEnvAttributionOverrides(merged);
+}
+
+function formatProviderAttribution(
+  provider: PromoProviderId,
+  rules: PromoProviderAttributionMap
+): { required: boolean; text: string } {
+  const rule = rules[provider];
+  if (!rule || !rule.required || !rule.includeInCaption) {
+    return { required: false, text: '' };
+  }
+  const baseText = sanitizeAttributionText(rule.attributionText);
+  if (!baseText) {
+    return { required: false, text: '' };
+  }
+  if (rule.includeSourceUrl && rule.sourceUrl) {
+    return { required: true, text: `${baseText} (${rule.sourceUrl})` };
+  }
+  return { required: true, text: baseText };
+}
+
 // ---------------- PERSISTENT ATOMIC STORE ----------------
 
 function createDefaultState(): PromoPersistentState {
@@ -748,6 +929,7 @@ function createDefaultState(): PromoPersistentState {
       categories: ['Anime', 'TV Series', 'Movies'],
       intervalMinutes: 30,
       cooldownDays: 30,
+      providerAttribution: getEffectiveProviderAttribution(null),
       updatedAtMs: Date.now(),
       updatedBy: 'system',
     },
@@ -786,6 +968,7 @@ function normalizeState(raw: Partial<PromoPersistentState> | null | undefined): 
         Number.isFinite(raw.config?.cooldownDays) && Number(raw.config?.cooldownDays) >= 1
           ? Math.min(365, Math.floor(Number(raw.config!.cooldownDays)))
           : 30,
+      providerAttribution: getEffectiveProviderAttribution(raw.config?.providerAttribution),
       updatedAtMs: Number(raw.config?.updatedAtMs) || Date.now(),
       updatedBy: typeof raw.config?.updatedBy === 'string' ? raw.config.updatedBy.slice(0, 128) : 'system',
     },
@@ -971,6 +1154,10 @@ function makeSpoilerFreeSynopsis(raw: string, fallbackTitle: string): string {
   const clean = cleanPlainText(raw)
     .replace(/\(Source:[^)]+\)/gi, '')
     .replace(/\[Written by[^\]]+\]/gi, '')
+    .replace(/\(Adapted from[^)]+\)/gi, '')
+    .replace(/https?:\/\/[^\s)]+/gi, '')
+    .replace(/\bwww\.[a-z0-9.-]+\.[a-z]{2,}[^\s)]*/gi, '')
+    .replace(/\s+/g, ' ')
     .trim();
   if (!clean || clean.length < 18 || /no synopsis/i.test(clean)) {
     return `Stream ${fallbackTitle} on ZeoStream with instant episode tracking and curated details.`;
@@ -1018,6 +1205,7 @@ interface RawCatalogCandidate {
   contentId: string;
   title: string;
   category: PromoCategory;
+  provider: PromoProviderId;
   releaseYear: string;
   genres: string[];
   synopsis: string;
@@ -1025,7 +1213,6 @@ interface RawCatalogCandidate {
   originalPosterUrl: string;
   slug: string;
   promotionalImagePermissionStatus: PromoPermissionStatus;
-  requiredSourceAttribution: string;
 }
 
 async function fetchAnimeCandidates(): Promise<RawCatalogCandidate[]> {
@@ -1072,6 +1259,7 @@ async function fetchAnimeCandidates(): Promise<RawCatalogCandidate[]> {
         contentId: `anime_${idNum}`,
         title: title.slice(0, 250),
         category: 'Anime',
+        provider: 'anilist',
         releaseYear: yearNum > 1950 ? String(yearNum) : '',
         genres,
         synopsis: makeSpoilerFreeSynopsis(String(m?.description || ''), title),
@@ -1079,7 +1267,6 @@ async function fetchAnimeCandidates(): Promise<RawCatalogCandidate[]> {
         originalPosterUrl: poster,
         slug: slugifyTitleName(title),
         promotionalImagePermissionStatus: 'verified_anilist_promo',
-        requiredSourceAttribution: 'Metadata provided by AniList (anilist.co).',
       });
     }
     return out;
@@ -1139,6 +1326,7 @@ async function fetchTmdbCandidates(kind: 'movie' | 'tv'): Promise<RawCatalogCand
         contentId: `${idPrefix}_${extId}`,
         title: title.slice(0, 250),
         category,
+        provider: 'tmdb',
         releaseYear,
         genres,
         synopsis: makeSpoilerFreeSynopsis(String(r.overview || ''), title),
@@ -1146,7 +1334,6 @@ async function fetchTmdbCandidates(kind: 'movie' | 'tv'): Promise<RawCatalogCand
         originalPosterUrl: poster,
         slug: slugifyTitleName(title),
         promotionalImagePermissionStatus: 'verified_tmdb_promo',
-        requiredSourceAttribution: 'This product uses the TMDB API but is not endorsed or certified by TMDB.',
       });
     }
     return out;
@@ -1192,6 +1379,7 @@ async function fetchCinemetaCandidates(kind: 'movie' | 'series'): Promise<RawCat
         contentId: `${kind}_${extId}`,
         title: title.slice(0, 250),
         category,
+        provider: 'cinemeta',
         releaseYear,
         genres,
         synopsis: makeSpoilerFreeSynopsis(String(m?.description || ''), title),
@@ -1199,7 +1387,6 @@ async function fetchCinemetaCandidates(kind: 'movie' | 'series'): Promise<RawCat
         originalPosterUrl: poster,
         slug: slugifyTitleName(title),
         promotionalImagePermissionStatus: 'verified_metahub_promo',
-        requiredSourceAttribution: 'Metadata & promotional artwork via Cinemeta / IMDb.',
       });
     }
     return out;
@@ -1254,11 +1441,11 @@ async function getRawVerifiedCatalog(forceRefresh = false): Promise<RawCatalogCa
 
 function buildCatalogItemsWithState(
   rawList: RawCatalogCandidate[],
-  state: PromoPersistentState,
-  baseUrl: string
+  state: PromoPersistentState
 ): PromoCatalogItem[] {
   const now = Date.now();
   const cooldownMs = state.config.cooldownDays * 24 * 60 * 60 * 1000;
+  const attributionRules = getEffectiveProviderAttribution(state.config.providerAttribution);
 
   return rawList.map((raw) => {
     const ov = state.overrides[raw.contentId];
@@ -1276,21 +1463,24 @@ function buildCatalogItemsWithState(
 
     const res = state.reservations[raw.contentId];
     const activeResUntil = res && res.status === 'reserved' && res.expiresAtMs > now ? new Date(res.expiresAtMs).toISOString() : null;
+    const resolvedAttr = formatProviderAttribution(raw.provider, attributionRules);
 
     return {
       contentId: raw.contentId,
       title: raw.title,
       category: raw.category,
+      provider: raw.provider,
       releaseYear: raw.releaseYear,
       genres: raw.genres,
       genresText: raw.genres.join(', '),
       synopsis: raw.synopsis,
       rating: raw.rating,
       originalPosterUrl: raw.originalPosterUrl,
-      destinationUrl: `${baseUrl}/watch/${encodeURIComponent(raw.slug)}`,
+      destinationUrl: PROMO_CANONICAL_DESTINATION_URL,
       slug: raw.slug,
       promotionalImagePermissionStatus: permStatus,
-      requiredSourceAttribution: raw.requiredSourceAttribution,
+      requiredSourceAttribution: resolvedAttr.text,
+      attributionRequired: resolvedAttr.required,
       approved,
       blocked,
       lastPromotedAtMs,
@@ -1325,7 +1515,7 @@ function buildMarketingCaption(item: PromoCatalogItem): PromoCaptionBundle {
         : `Would ${item.title} make your weekend movie lineup? Tell us in the comments!`;
 
   const cta = `Watch & track ${item.title} (${genreLine}) now on ZeoStream:`;
-  const link = item.destinationUrl;
+  const link = PROMO_CANONICAL_DESTINATION_URL;
 
   const catHashtag =
     item.category === 'Anime' ? '#Anime' : item.category === 'TV Series' ? '#TVSeries' : '#Movies';
@@ -1334,9 +1524,9 @@ function buildMarketingCaption(item: PromoCatalogItem): PromoCaptionBundle {
     .map((g) => `#${g.replace(/[^a-zA-Z0-9]/g, '')}`)
     .filter((h) => h.length > 2);
   const hashtags = ['#ZeoStream', catHashtag, '#WatchNow', ...genreHashtags].join(' ');
-  const attribution = item.requiredSourceAttribution;
+  const attribution = item.requiredSourceAttribution.trim();
 
-  const fullMessage = [
+  const messageSections = [
     hook,
     '',
     description,
@@ -1346,8 +1536,12 @@ function buildMarketingCaption(item: PromoCatalogItem): PromoCaptionBundle {
     `${cta} ${link}`,
     '',
     hashtags,
-    attribution,
-  ].join('\n');
+  ];
+  if (attribution) {
+    messageSections.push(attribution);
+  }
+
+  const fullMessage = messageSections.join('\n');
 
   return { hook, description, question, cta, link, hashtags, attribution, fullMessage };
 }
@@ -1420,7 +1614,7 @@ async function selectAndReserveNextTitle(params: {
         ) {
           const rawMatch = rawCatalog.find((r) => r.contentId === existing.titleId);
           if (rawMatch) {
-            const built = buildCatalogItemsWithState([rawMatch], state, params.baseUrl)[0];
+            const built = buildCatalogItemsWithState([rawMatch], state)[0];
             return {
               state,
               changed: false,
@@ -1431,6 +1625,7 @@ async function selectAndReserveNextTitle(params: {
                   contentId: built.contentId,
                   title: built.title,
                   category: built.category,
+                  provider: built.provider,
                   releaseYear: built.releaseYear,
                   genres: built.genres,
                   synopsis: built.synopsis,
@@ -1440,6 +1635,7 @@ async function selectAndReserveNextTitle(params: {
                   destinationUrl: built.destinationUrl,
                   promotionalImagePermissionStatus: built.promotionalImagePermissionStatus,
                   requiredSourceAttribution: built.requiredSourceAttribution,
+                  attributionRequired: built.attributionRequired,
                   reservationId: existing.reservationId,
                   idempotencyKey: existing.idempotencyKey,
                   testMode: Boolean(existing.isTest),
@@ -1466,7 +1662,7 @@ async function selectAndReserveNextTitle(params: {
       };
     }
 
-    const catalogItems = buildCatalogItemsWithState(rawCatalog, state, params.baseUrl);
+    const catalogItems = buildCatalogItemsWithState(rawCatalog, state);
     const eligibleItems = catalogItems.filter(
       (item) =>
         item.approved &&
@@ -1554,6 +1750,7 @@ async function selectAndReserveNextTitle(params: {
       titleId: chosen.contentId,
       title: chosen.title,
       category: chosen.category,
+      provider: chosen.provider,
       releaseYear: chosen.releaseYear,
       destinationUrl: chosen.destinationUrl,
       originalPosterUrl: chosen.originalPosterUrl,
@@ -1605,6 +1802,7 @@ async function selectAndReserveNextTitle(params: {
           contentId: chosen.contentId,
           title: chosen.title,
           category: chosen.category,
+          provider: chosen.provider,
           releaseYear: chosen.releaseYear,
           genres: chosen.genres,
           synopsis: chosen.synopsis,
@@ -1614,6 +1812,7 @@ async function selectAndReserveNextTitle(params: {
           destinationUrl: chosen.destinationUrl,
           promotionalImagePermissionStatus: chosen.promotionalImagePermissionStatus,
           requiredSourceAttribution: chosen.requiredSourceAttribution,
+          attributionRequired: chosen.attributionRequired,
           reservationId,
           idempotencyKey,
           testMode: isTest,
@@ -1707,7 +1906,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
     if (subAction === 'overview' && req.method === 'GET') {
       const state = await readPromoStateReadOnly();
       const rawCatalog = await getRawVerifiedCatalog(urlObj.searchParams.get('refresh') === '1');
-      const catalog = buildCatalogItemsWithState(rawCatalog, state, effectiveBaseUrl);
+      const catalog = buildCatalogItemsWithState(rawCatalog, state);
       const previewSample = catalog.find((c) => c.category === 'Anime') || catalog[0] || null;
       const previewSamplesByCategory = SUPPORTED_CATEGORIES.map((cat) => {
         const match = catalog.find((c) => c.category === cat);
@@ -1808,6 +2007,19 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
               throw new Error('Duplicate cooldown must be between 1 and 365 days.');
             }
             state.config.cooldownDays = Math.floor(cd);
+          }
+          if (body.providerAttribution && typeof body.providerAttribution === 'object' && !Array.isArray(body.providerAttribution)) {
+            const attrPatch = body.providerAttribution as Record<string, Partial<PromoProviderAttributionRule>>;
+            for (const key of Object.keys(attrPatch)) {
+              if (!SUPPORTED_PROVIDERS.includes(key as PromoProviderId)) {
+                throw new Error(`Unsupported metadata provider "${key}". Allowed: anilist, tmdb, cinemeta.`);
+              }
+              const p = key as PromoProviderId;
+              state.config.providerAttribution[p] = mergeProviderAttributionRule(
+                state.config.providerAttribution[p],
+                attrPatch[p]
+              );
+            }
           }
           state.config.updatedAtMs = Date.now();
           state.config.updatedBy = owner.uid;
@@ -1989,7 +2201,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
 
     const state = await readPromoStateReadOnly();
     const rawCatalog = await getRawVerifiedCatalog();
-    let items = buildCatalogItemsWithState(rawCatalog, state, effectiveBaseUrl).filter(
+    let items = buildCatalogItemsWithState(rawCatalog, state).filter(
       (i) => i.approved && !i.blocked && i.promotionalImagePermissionStatus !== 'blocked'
     );
     if (categoryFilter) {
@@ -2003,6 +2215,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
       contentId: item.contentId,
       title: item.title,
       category: item.category,
+      provider: item.provider,
       releaseYear: item.releaseYear,
       genres: item.genres,
       synopsis: item.synopsis,
@@ -2022,6 +2235,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
       destinationUrl: item.destinationUrl,
       promotionalImagePermissionStatus: item.promotionalImagePermissionStatus,
       requiredSourceAttribution: item.requiredSourceAttribution,
+      attributionRequired: item.attributionRequired,
       cooldownActive: item.cooldownActive,
       reservedUntil: item.reservedUntil,
     }));
@@ -2030,6 +2244,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
       success: true,
       count: mapped.length,
       supportedCategories: state.config.categories,
+      providerAttribution: state.config.providerAttribution,
       items: mapped,
     });
     return;
@@ -2161,6 +2376,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
         titleId: reservation.titleId,
         title: reservation.title,
         category: reservation.category,
+        ...(reservation.provider ? { provider: reservation.provider } : {}),
         releaseYear: reservation.releaseYear,
         reservationId,
         facebookPostId,
