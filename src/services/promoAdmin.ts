@@ -73,8 +73,10 @@ export interface PromoAdminOverviewResponse {
     promoEnabledEnv: boolean;
     secretsConfigured: boolean;
     isOperational: boolean;
+    environment?: string;
     baseUrl: string;
     persistenceBackend: string;
+    redisNamespace?: string;
     tmdbConfigured: boolean;
     logoAssetReady: boolean;
   };
@@ -153,6 +155,12 @@ export async function fetchPromoAdminOverview(refresh = false): Promise<PromoAdm
   };
 }
 
+function isNonProductionPreviewHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host !== 'www.zeoz.me' && host !== 'zeoz.me' && (host.endsWith('.vercel.app') || host === 'localhost' || host === '127.0.0.1');
+}
+
 export async function updatePromoAdminConfig(input: {
   dashboardEnabled?: boolean;
   emergencyStop?: boolean;
@@ -168,9 +176,9 @@ export async function updatePromoAdminConfig(input: {
     }
   );
 
-  // Mirror owner automation config cleanly to Firestore under strict isSuperAdmin rules
+  // Mirror owner automation config cleanly to Firestore under strict isSuperAdmin rules (production host only)
   const uid = auth.currentUser?.uid;
-  if (uid) {
+  if (uid && !isNonProductionPreviewHost()) {
     try {
       await setDoc(doc(db, 'appConfig', 'promo'), {
         configId: 'promo',
@@ -200,7 +208,7 @@ export async function triggerPromoEmergencyStop(): Promise<{ config: PromoConfig
   );
 
   const uid = auth.currentUser?.uid;
-  if (uid) {
+  if (uid && !isNonProductionPreviewHost()) {
     try {
       await setDoc(doc(db, 'appConfig', 'promo'), {
         configId: 'promo',
@@ -238,7 +246,7 @@ export async function setPromoCatalogOverride(
   );
 
   const uid = auth.currentUser?.uid;
-  if (uid) {
+  if (uid && !isNonProductionPreviewHost()) {
     try {
       await setDoc(doc(db, 'promoCatalog', item.contentId), {
         titleId: item.contentId,

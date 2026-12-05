@@ -49,6 +49,7 @@ export interface PromoReservationRecord {
   sourceAttribution: string;
   promotionalImagePermissionStatus: PromoPermissionStatus;
   idempotencyKey: string;
+  isTest?: boolean;
   status: 'reserved' | 'completed' | 'failed';
   createdAtMs: number;
   expiresAtMs: number;
@@ -66,6 +67,7 @@ export interface PromoHistoryRecord {
   destinationUrl: string;
   brandedPosterUrl: string;
   sourceAttribution: string;
+  isTest?: boolean;
   publishedAtMs: number;
 }
 
@@ -83,6 +85,7 @@ export interface PromoFailureLogRecord {
 export interface PromoPersistentState {
   version: 1;
   rotationCursor: number;
+  testRotationCursor: number;
   lastReservedAtMs: number;
   config: PromoConfigState;
   overrides: Record<string, PromoCatalogOverride>;
@@ -90,6 +93,8 @@ export interface PromoPersistentState {
   lastPromotedByTitleId: Record<string, number>;
   history: PromoHistoryRecord[];
   logs: PromoFailureLogRecord[];
+  testHistory: PromoHistoryRecord[];
+  testLogs: PromoFailureLogRecord[];
 }
 
 export interface PromoCatalogItem {
@@ -140,6 +145,7 @@ export interface PromoSelectedPayload {
   requiredSourceAttribution: string;
   reservationId: string;
   idempotencyKey: string;
+  testMode: boolean;
   expiresAt: string;
   caption: PromoCaptionBundle;
 }
@@ -228,7 +234,20 @@ function getPromoEnv() {
   const enabledFlag = (process.env.PROMO_ENABLED || '').trim().toLowerCase() === 'true';
   const apiSecret = (process.env.PROMO_API_SECRET || '').trim();
   const imageSigningSecret = (process.env.PROMO_IMAGE_SIGNING_SECRET || '').trim();
-  const rawBase = (process.env.PROMO_BASE_URL || 'https://www.zeoz.me').trim().replace(/\/+$/, '');
+  const vercelEnv = (process.env.VERCEL_ENV || '').trim().toLowerCase();
+  const isPreviewEnv = vercelEnv === 'preview';
+
+  const rawConfiguredBase = (process.env.PROMO_BASE_URL || '').trim().replace(/\/+$/, '');
+  const vercelPreviewHost = (process.env.VERCEL_BRANCH_URL || process.env.VERCEL_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const isProdDomain = /^https?:\/\/(www\.)?zeoz\.me$/i.test(rawConfiguredBase);
+
+  let rawBase = rawConfiguredBase;
+  if (isPreviewEnv && (!rawBase || isProdDomain)) {
+    rawBase = vercelPreviewHost ? `https://${vercelPreviewHost}` : '';
+  } else if (!rawBase) {
+    rawBase = vercelPreviewHost ? `https://${vercelPreviewHost}` : 'https://www.zeoz.me';
+  }
+
   const baseUrl = /^https?:\/\//i.test(rawBase) ? rawBase : 'https://www.zeoz.me';
   const secretsConfigured = apiSecret.length >= 16 && imageSigningSecret.length >= 16;
 
@@ -237,17 +256,27 @@ function getPromoEnv() {
     apiSecret,
     imageSigningSecret,
     baseUrl,
+    isPreviewEnv,
+    vercelEnv: vercelEnv || 'local',
     secretsConfigured,
     isOperational: enabledFlag && secretsConfigured,
   };
 }
 
-function getRequestOrigin(req: IncomingMessage, fallbackBase: string): string {
+function getRequestOrigin(req: IncomingMessage, fallbackBase: string, isPreviewEnv = false): string {
   const configured = fallbackBase.trim().replace(/\/+$/, '');
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+
+  if (isPreviewEnv && hostHeader && !hostHeader.includes('localhost') && !hostHeader.includes('127.0.0.1')) {
+    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+    if (!configured || /^https?:\/\/(www\.)?zeoz\.me$/i.test(configured)) {
+      return `${proto}://${hostHeader}`;
+    }
+  }
+
   if (configured && configured.startsWith('https://')) {
     return configured;
   }
-  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   if (hostHeader) {
     const proto = String(req.headers['x-forwarded-proto'] || (hostHeader.includes('localhost') || hostHeader.includes('127.0.0.1') ? 'http' : 'https'))
       .split(',')[0]
@@ -711,6 +740,7 @@ function createDefaultState(): PromoPersistentState {
   return {
     version: 1,
     rotationCursor: 0,
+    testRotationCursor: 0,
     lastReservedAtMs: 0,
     config: {
       dashboardEnabled: false,
@@ -726,6 +756,8 @@ function createDefaultState(): PromoPersistentState {
     lastPromotedByTitleId: {},
     history: [],
     logs: [],
+    testHistory: [],
+    testLogs: [],
   };
 }
 
@@ -740,6 +772,7 @@ function normalizeState(raw: Partial<PromoPersistentState> | null | undefined): 
   return {
     version: 1,
     rotationCursor: Number.isFinite(raw.rotationCursor) ? Math.max(0, Math.floor(Number(raw.rotationCursor))) : 0,
+    testRotationCursor: Number.isFinite(raw.testRotationCursor) ? Math.max(0, Math.floor(Number(raw.testRotationCursor))) : 0,
     lastReservedAtMs: Number.isFinite(raw.lastReservedAtMs) ? Math.max(0, Number(raw.lastReservedAtMs)) : 0,
     config: {
       dashboardEnabled: Boolean(raw.config?.dashboardEnabled),
@@ -762,6 +795,8 @@ function normalizeState(raw: Partial<PromoPersistentState> | null | undefined): 
       raw.lastPromotedByTitleId && typeof raw.lastPromotedByTitleId === 'object' ? raw.lastPromotedByTitleId : {},
     history: Array.isArray(raw.history) ? raw.history.slice(0, 200) : [],
     logs: Array.isArray(raw.logs) ? raw.logs.slice(0, 200) : [],
+    testHistory: Array.isArray(raw.testHistory) ? raw.testHistory.slice(0, 100) : [],
+    testLogs: Array.isArray(raw.testLogs) ? raw.testLogs.slice(0, 100) : [],
   };
 }
 
@@ -772,8 +807,30 @@ function getRedisRestConfig(): { url: string; token: string } | null {
   return null;
 }
 
-const REDIS_STATE_KEY = 'zeostream:promo:state:v1';
-const REDIS_LOCK_KEY = 'zeostream:promo:lock:v1';
+function getRedisNamespace(): string {
+  const explicit = (process.env.PROMO_REDIS_PREFIX || '').trim().replace(/[^a-zA-Z0-9:_-]/g, '').replace(/:+$/, '');
+  if (explicit && explicit.length >= 3) {
+    return explicit.slice(0, 80);
+  }
+  if ((process.env.VERCEL_ENV || '').trim().toLowerCase() === 'preview') {
+    const branch = (process.env.VERCEL_GIT_COMMIT_REF || 'preview')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '-')
+      .slice(0, 40) || 'preview';
+    return `zeostream:promo:preview:${branch}`;
+  }
+  return 'zeostream:promo';
+}
+
+function getRedisKeys(): { prefix: string; stateKey: string; lockKey: string } {
+  const prefix = getRedisNamespace();
+  return {
+    prefix,
+    stateKey: `${prefix}:state:v1`,
+    lockKey: `${prefix}:lock:v1`,
+  };
+}
 
 async function redisExec(args: Array<string | number>): Promise<any> {
   const cfg = getRedisRestConfig();
@@ -831,10 +888,11 @@ async function withPromoStateLock<T>(
   const run = async (): Promise<T> => {
     const redis = getRedisRestConfig();
     if (redis) {
+      const { stateKey, lockKey } = getRedisKeys();
       const lockToken = crypto.randomBytes(12).toString('hex');
       let acquired = false;
       for (let attempt = 0; attempt < 20; attempt++) {
-        const res = await redisExec(['SET', REDIS_LOCK_KEY, lockToken, 'NX', 'PX', 8000]);
+        const res = await redisExec(['SET', lockKey, lockToken, 'NX', 'PX', 8000]);
         if (res === 'OK') {
           acquired = true;
           break;
@@ -845,17 +903,17 @@ async function withPromoStateLock<T>(
         throw new Error('Promo automation lock busy, please retry.');
       }
       try {
-        const raw = await redisExec(['GET', REDIS_STATE_KEY]);
+        const raw = await redisExec(['GET', stateKey]);
         const current = normalizeState(typeof raw === 'string' ? (JSON.parse(raw) as Partial<PromoPersistentState>) : null);
         const { state: next, result, changed } = await mutateFn(current);
         if (changed) {
-          await redisExec(['SET', REDIS_STATE_KEY, JSON.stringify(next)]);
+          await redisExec(['SET', stateKey, JSON.stringify(next)]);
         }
         return result;
       } finally {
-        const currentLock = await redisExec(['GET', REDIS_LOCK_KEY]).catch(() => null);
+        const currentLock = await redisExec(['GET', lockKey]).catch(() => null);
         if (currentLock === lockToken) {
-          await redisExec(['DEL', REDIS_LOCK_KEY]).catch(() => {});
+          await redisExec(['DEL', lockKey]).catch(() => {});
         }
       }
     }
@@ -876,7 +934,8 @@ async function withPromoStateLock<T>(
 async function readPromoStateReadOnly(): Promise<PromoPersistentState> {
   const redis = getRedisRestConfig();
   if (redis) {
-    const raw = await redisExec(['GET', REDIS_STATE_KEY]);
+    const { stateKey } = getRedisKeys();
+    const raw = await redisExec(['GET', stateKey]);
     return normalizeState(typeof raw === 'string' ? (JSON.parse(raw) as Partial<PromoPersistentState>) : null);
   }
   return readLocalState();
@@ -1166,14 +1225,25 @@ async function getRawVerifiedCatalog(forceRefresh = false): Promise<RawCatalogCa
 
   const seen = new Set<string>();
   const combined: RawCatalogCandidate[] = [];
-  for (const item of [...anime, ...tmdbMovies, ...tmdbTv, ...cineMovies, ...cineTv]) {
+  const moviePool = [...tmdbMovies, ...cineMovies];
+  const tvPool = [...tmdbTv, ...cineTv];
+  const maxLen = Math.max(anime.length, moviePool.length, tvPool.length);
+
+  const pushUnique = (item: RawCatalogCandidate | undefined) => {
+    if (!item) return;
     // Defense-in-depth exclusions: never AI Dramas (zs_*), Karaoke, Music, or unverified posters
-    if (/^zs_/i.test(item.contentId)) continue;
-    if (!SUPPORTED_CATEGORIES.includes(item.category)) continue;
-    if (!isAllowlistedPosterString(item.originalPosterUrl)) continue;
-    if (seen.has(item.contentId)) continue;
+    if (/^zs_/i.test(item.contentId)) return;
+    if (!SUPPORTED_CATEGORIES.includes(item.category)) return;
+    if (!isAllowlistedPosterString(item.originalPosterUrl)) return;
+    if (seen.has(item.contentId)) return;
     seen.add(item.contentId);
     combined.push(item);
+  };
+
+  for (let i = 0; i < maxLen; i++) {
+    pushUnique(anime[i]);
+    pushUnique(moviePool[i]);
+    pushUnique(tvPool[i]);
   }
 
   if (combined.length > 0) {
@@ -1307,6 +1377,7 @@ async function selectAndReserveNextTitle(params: {
   signingSecret: string;
   requestedCategory?: PromoCategory;
   idempotencyKey?: string;
+  testMode?: boolean;
 }): Promise<{ ok: true; payload: PromoSelectedPayload; replayed: boolean } | { ok: false; status: number; message: string }> {
   const rawCatalog = await getRawVerifiedCatalog();
   if (rawCatalog.length === 0) {
@@ -1316,6 +1387,8 @@ async function selectAndReserveNextTitle(params: {
   type SelectNextOutcome =
     | { ok: true; payload: PromoSelectedPayload; replayed: boolean }
     | { ok: false; status: number; message: string };
+
+  const isTest = Boolean(params.testMode);
 
   return withPromoStateLock<SelectNextOutcome>(async (state) => {
     const now = Date.now();
@@ -1369,6 +1442,7 @@ async function selectAndReserveNextTitle(params: {
                   requiredSourceAttribution: built.requiredSourceAttribution,
                   reservationId: existing.reservationId,
                   idempotencyKey: existing.idempotencyKey,
+                  testMode: Boolean(existing.isTest),
                   expiresAt: new Date(existing.expiresAtMs).toISOString(),
                   caption: buildMarketingCaption(built),
                 },
@@ -1403,16 +1477,18 @@ async function selectAndReserveNextTitle(params: {
     );
 
     if (eligibleItems.length === 0) {
-      state.logs.unshift({
+      const targetLogs = isTest ? state.testLogs : state.logs;
+      targetLogs.unshift({
         logId: `log_${crypto.randomBytes(6).toString('hex')}`,
-        action: 'next_empty',
+        action: isTest ? 'test_next_empty' : 'next_empty',
         level: 'warn',
         titleId: '',
         reservationId: '',
         message: 'No eligible titles available outside cooldown and active reservations.',
         createdAtMs: now,
       });
-      state.logs = state.logs.slice(0, 200);
+      if (isTest) state.testLogs = targetLogs.slice(0, 100);
+      else state.logs = targetLogs.slice(0, 200);
       return {
         state,
         changed: true,
@@ -1424,8 +1500,9 @@ async function selectAndReserveNextTitle(params: {
       };
     }
 
+    const activeCursor = isTest ? state.testRotationCursor : state.rotationCursor;
     let chosen: PromoCatalogItem | undefined;
-    let nextCursor = state.rotationCursor;
+    let nextCursor = activeCursor;
 
     if (params.requestedCategory) {
       chosen = eligibleItems.find((i) => i.category === params.requestedCategory);
@@ -1442,7 +1519,7 @@ async function selectAndReserveNextTitle(params: {
       }
     } else {
       for (let offset = 0; offset < enabledCategories.length; offset++) {
-        const idx = (state.rotationCursor + offset) % enabledCategories.length;
+        const idx = (activeCursor + offset) % enabledCategories.length;
         const targetCategory = enabledCategories[idx];
         const match = eligibleItems.find((i) => i.category === targetCategory);
         if (match) {
@@ -1453,11 +1530,11 @@ async function selectAndReserveNextTitle(params: {
       }
       if (!chosen) {
         chosen = eligibleItems[0];
-        nextCursor = (state.rotationCursor + 1) % enabledCategories.length;
+        nextCursor = (activeCursor + 1) % enabledCategories.length;
       }
     }
 
-    const reservationId = `res_${crypto.randomBytes(8).toString('hex')}`;
+    const reservationId = `${isTest ? 'res_test_' : 'res_'}${crypto.randomBytes(8).toString('hex')}`;
     const idempotencyKey = cleanIdempotency || `idem_${crypto.randomBytes(8).toString('hex')}`;
     const expiresAtMs = now + RESERVATION_TTL_MS;
     const brandedPosterUrl = signPosterUrl(
@@ -1484,24 +1561,39 @@ async function selectAndReserveNextTitle(params: {
       sourceAttribution: chosen.requiredSourceAttribution,
       promotionalImagePermissionStatus: chosen.promotionalImagePermissionStatus,
       idempotencyKey,
+      isTest,
       status: 'reserved',
       createdAtMs: now,
       expiresAtMs,
     };
 
     state.reservations[chosen.contentId] = record;
-    state.rotationCursor = nextCursor;
-    state.lastReservedAtMs = now;
-    state.logs.unshift({
-      logId: `log_${crypto.randomBytes(6).toString('hex')}`,
-      action: 'reserved',
-      level: 'info',
-      titleId: chosen.contentId,
-      reservationId,
-      message: `Reserved "${chosen.title}" (${chosen.category}) for Zapier workflow.`,
-      createdAtMs: now,
-    });
-    state.logs = state.logs.slice(0, 200);
+    if (isTest) {
+      state.testRotationCursor = nextCursor;
+      state.testLogs.unshift({
+        logId: `log_${crypto.randomBytes(6).toString('hex')}`,
+        action: 'test_reserved',
+        level: 'info',
+        titleId: chosen.contentId,
+        reservationId,
+        message: `[TEST MODE] Reserved "${chosen.title}" (${chosen.category}) without advancing production cursor.`,
+        createdAtMs: now,
+      });
+      state.testLogs = state.testLogs.slice(0, 100);
+    } else {
+      state.rotationCursor = nextCursor;
+      state.lastReservedAtMs = now;
+      state.logs.unshift({
+        logId: `log_${crypto.randomBytes(6).toString('hex')}`,
+        action: 'reserved',
+        level: 'info',
+        titleId: chosen.contentId,
+        reservationId,
+        message: `Reserved "${chosen.title}" (${chosen.category}) for Zapier workflow.`,
+        createdAtMs: now,
+      });
+      state.logs = state.logs.slice(0, 200);
+    }
 
     return {
       state,
@@ -1524,6 +1616,7 @@ async function selectAndReserveNextTitle(params: {
           requiredSourceAttribution: chosen.requiredSourceAttribution,
           reservationId,
           idempotencyKey,
+          testMode: isTest,
           expiresAt: new Date(expiresAtMs).toISOString(),
           caption: buildMarketingCaption(chosen),
         },
@@ -1541,7 +1634,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
     .replace(/^\/+/, '')
     .replace(/\/+$/, '');
   const env = getPromoEnv();
-  const effectiveBaseUrl = getRequestOrigin(req, env.baseUrl);
+  const effectiveBaseUrl = getRequestOrigin(req, env.baseUrl, env.isPreviewEnv);
   const clientIp = getClientIp(req);
 
   // 1. Public signed poster rendering endpoint (used by Facebook Graph API & Owner preview)
@@ -1646,8 +1739,10 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
           promoEnabledEnv: env.enabledFlag,
           secretsConfigured: env.secretsConfigured,
           isOperational: env.isOperational,
+          environment: env.vercelEnv,
           baseUrl: effectiveBaseUrl,
           persistenceBackend: getRedisRestConfig() ? 'redis_rest' : 'local_atomic_file',
+          redisNamespace: getRedisRestConfig() ? getRedisNamespace() : 'local_file',
           tmdbConfigured: Boolean(getTmdbAuth().apiKey || getTmdbAuth().bearerToken),
           logoAssetReady: Boolean(resolveLogoAssetPath()),
         },
@@ -1850,6 +1945,7 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
     sendJson(res, env.isOperational ? 200 : 503, {
       ok: env.isOperational && logoReady,
       service: 'zeostream-promo-api',
+      environment: env.vercelEnv,
       enabled: env.enabledFlag,
       dashboardEnabled: state.config.dashboardEnabled,
       emergencyStop: state.config.emergencyStop,
@@ -1859,6 +1955,8 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
       cooldownDays: state.config.cooldownDays,
       logoAssetReady: logoReady,
       persistenceBackend: getRedisRestConfig() ? 'redis_rest' : 'local_atomic_file',
+      redisNamespace: getRedisRestConfig() ? getRedisNamespace() : 'local_file',
+      baseUrl: effectiveBaseUrl,
       timestamp: new Date().toISOString(),
     });
     return;
@@ -1962,11 +2060,17 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
       return;
     }
 
+    const testMode =
+      body.testMode === true ||
+      body.dryRun === true ||
+      String(req.headers['x-promo-test-mode'] || '').toLowerCase() === 'true';
+
     const outcome = await selectAndReserveNextTitle({
       baseUrl: effectiveBaseUrl,
       signingSecret: env.imageSigningSecret,
       requestedCategory: (reqCategoryRaw || undefined) as PromoCategory | undefined,
       idempotencyKey: idempotencyKey || undefined,
+      testMode,
     });
 
     if (outcome.ok === false) {
@@ -1993,7 +2097,14 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
     }
 
     const reservationId = typeof body.reservationId === 'string' ? body.reservationId.trim() : '';
-    const facebookPostId = typeof body.facebookPostId === 'string' ? body.facebookPostId.trim() : '';
+    const requestedTestMode =
+      body.testMode === true ||
+      body.dryRun === true ||
+      reservationId.startsWith('res_test_') ||
+      String(req.headers['x-promo-test-mode'] || '').toLowerCase() === 'true';
+    const rawFbPostId = typeof body.facebookPostId === 'string' ? body.facebookPostId.trim() : '';
+    const facebookPostId =
+      requestedTestMode && !rawFbPostId ? `test_dry_run_${reservationId}` : rawFbPostId;
     const facebookPageId = typeof body.facebookPageId === 'string' ? body.facebookPageId.trim().slice(0, 64) : undefined;
 
     if (!/^[a-zA-Z0-9_-]{4,128}$/.test(reservationId)) {
@@ -2006,15 +2117,26 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
     }
 
     type CompleteOutcome =
-      | { ok: true; replayed: boolean; record: PromoHistoryRecord }
+      | { ok: true; replayed: boolean; testMode: boolean; record: PromoHistoryRecord }
       | { ok: false; status: number; message: string };
 
     const outcome = await withPromoStateLock<CompleteOutcome>(async (state) => {
       const now = Date.now();
-      const existingHistory = state.history.find((h) => h.reservationId === reservationId);
+      const existingHistory =
+        state.history.find((h) => h.reservationId === reservationId) ||
+        state.testHistory.find((h) => h.reservationId === reservationId);
       if (existingHistory) {
         if (existingHistory.facebookPostId === facebookPostId) {
-          return { state, changed: false, result: { ok: true as const, replayed: true, record: existingHistory } };
+          return {
+            state,
+            changed: false,
+            result: {
+              ok: true as const,
+              replayed: true,
+              testMode: Boolean(existingHistory.isTest),
+              record: existingHistory,
+            },
+          };
         }
         return {
           state,
@@ -2033,8 +2155,9 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
       }
 
       const [titleKey, reservation] = activeEntry;
+      const isTestRun = Boolean(reservation.isTest || requestedTestMode);
       const historyRecord: PromoHistoryRecord = {
-        historyId: `hist_${crypto.randomBytes(8).toString('hex')}`,
+        historyId: `${isTestRun ? 'hist_test_' : 'hist_'}${crypto.randomBytes(8).toString('hex')}`,
         titleId: reservation.titleId,
         title: reservation.title,
         category: reservation.category,
@@ -2045,25 +2168,45 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
         destinationUrl: reservation.destinationUrl,
         brandedPosterUrl: reservation.brandedPosterUrl,
         sourceAttribution: reservation.sourceAttribution,
+        ...(isTestRun ? { isTest: true } : {}),
         publishedAtMs: now,
       };
 
       delete state.reservations[titleKey];
-      state.lastPromotedByTitleId[reservation.titleId] = now;
-      state.history.unshift(historyRecord);
-      state.history = state.history.slice(0, 200);
-      state.logs.unshift({
-        logId: `log_${crypto.randomBytes(6).toString('hex')}`,
-        action: 'completed',
-        level: 'info',
-        titleId: reservation.titleId,
-        reservationId,
-        message: `Published "${reservation.title}" to Facebook (Post ID: ${facebookPostId}).`,
-        createdAtMs: now,
-      });
-      state.logs = state.logs.slice(0, 200);
+      if (isTestRun) {
+        state.testHistory.unshift(historyRecord);
+        state.testHistory = state.testHistory.slice(0, 100);
+        state.testLogs.unshift({
+          logId: `log_${crypto.randomBytes(6).toString('hex')}`,
+          action: 'test_completed',
+          level: 'info',
+          titleId: reservation.titleId,
+          reservationId,
+          message: `[TEST MODE] Simulated completion for "${reservation.title}" and safely released reservation without cooldown.`,
+          createdAtMs: now,
+        });
+        state.testLogs = state.testLogs.slice(0, 100);
+      } else {
+        state.lastPromotedByTitleId[reservation.titleId] = now;
+        state.history.unshift(historyRecord);
+        state.history = state.history.slice(0, 200);
+        state.logs.unshift({
+          logId: `log_${crypto.randomBytes(6).toString('hex')}`,
+          action: 'completed',
+          level: 'info',
+          titleId: reservation.titleId,
+          reservationId,
+          message: `Published "${reservation.title}" to Facebook (Post ID: ${facebookPostId}).`,
+          createdAtMs: now,
+        });
+        state.logs = state.logs.slice(0, 200);
+      }
 
-      return { state, changed: true, result: { ok: true as const, replayed: false, record: historyRecord } };
+      return {
+        state,
+        changed: true,
+        result: { ok: true as const, replayed: false, testMode: isTestRun, record: historyRecord },
+      };
     });
 
     if (outcome.ok === false) {
@@ -2074,7 +2217,80 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
     sendJson(res, 200, {
       success: true,
       replayed: outcome.replayed,
+      testMode: outcome.testMode,
+      isolated: outcome.testMode,
+      releasedReservation: true,
       published: outcome.record,
+    });
+    return;
+  }
+
+  // POST /api/promo/release (non-publishing safe reservation release)
+  if (action === 'release' && req.method === 'POST') {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, 400, { success: false, message: err instanceof Error ? err.message : 'Invalid JSON body.' });
+      return;
+    }
+
+    const reservationId = typeof body.reservationId === 'string' ? body.reservationId.trim().slice(0, 128) : '';
+    const titleId = typeof body.titleId === 'string' ? body.titleId.trim().slice(0, 128) : '';
+    const reason =
+      typeof body.reason === 'string' && body.reason.trim()
+        ? body.reason.trim().slice(0, 300)
+        : 'Released safely in non-publishing test mode.';
+
+    if (!reservationId && !titleId) {
+      sendJson(res, 400, { success: false, message: 'reservationId or titleId is required.' });
+      return;
+    }
+
+    const outcome = await withPromoStateLock(async (state) => {
+      const now = Date.now();
+      let releasedTitleId = titleId;
+      let releasedReservation = false;
+      let isTestRun = reservationId.startsWith('res_test_') || body.testMode === true || body.dryRun === true;
+
+      if (reservationId) {
+        const match = Object.entries(state.reservations).find(([, r]) => r.reservationId === reservationId);
+        if (match) {
+          releasedTitleId = match[1].titleId;
+          isTestRun = isTestRun || Boolean(match[1].isTest);
+          delete state.reservations[match[0]];
+          releasedReservation = true;
+        }
+      } else if (titleId && state.reservations[titleId]) {
+        isTestRun = isTestRun || Boolean(state.reservations[titleId].isTest);
+        delete state.reservations[titleId];
+        releasedReservation = true;
+      }
+
+      const logEntry: PromoFailureLogRecord = {
+        logId: `log_${crypto.randomBytes(6).toString('hex')}`,
+        action: isTestRun ? 'test_released' : 'released',
+        level: 'info',
+        titleId: releasedTitleId,
+        reservationId,
+        message: reason,
+        createdAtMs: now,
+      };
+      if (isTestRun) {
+        state.testLogs.unshift(logEntry);
+        state.testLogs = state.testLogs.slice(0, 100);
+      } else {
+        state.logs.unshift(logEntry);
+        state.logs = state.logs.slice(0, 200);
+      }
+      return { state, changed: true, result: { releasedReservation, isTestRun, logEntry } };
+    });
+
+    sendJson(res, 200, {
+      success: true,
+      testMode: outcome.isTestRun,
+      releasedReservation: outcome.releasedReservation,
+      log: outcome.logEntry,
     });
     return;
   }
@@ -2101,22 +2317,25 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
       const now = Date.now();
       let releasedTitleId = titleId;
       let releasedReservation = false;
+      let isTestRun = reservationId.startsWith('res_test_') || body.testMode === true || body.dryRun === true;
 
       if (reservationId) {
         const match = Object.entries(state.reservations).find(([, r]) => r.reservationId === reservationId);
         if (match) {
           releasedTitleId = match[1].titleId;
+          isTestRun = isTestRun || Boolean(match[1].isTest);
           delete state.reservations[match[0]];
           releasedReservation = true;
         }
       } else if (titleId && state.reservations[titleId]) {
+        isTestRun = isTestRun || Boolean(state.reservations[titleId].isTest);
         delete state.reservations[titleId];
         releasedReservation = true;
       }
 
       const logEntry: PromoFailureLogRecord = {
         logId: `log_${crypto.randomBytes(6).toString('hex')}`,
-        action: 'publish_failed',
+        action: isTestRun ? 'test_publish_failed' : 'publish_failed',
         level: 'error',
         titleId: releasedTitleId,
         reservationId,
@@ -2124,13 +2343,19 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
         message: errorMessage,
         createdAtMs: now,
       };
-      state.logs.unshift(logEntry);
-      state.logs = state.logs.slice(0, 200);
-      return { state, changed: true, result: { releasedReservation, logEntry } };
+      if (isTestRun) {
+        state.testLogs.unshift(logEntry);
+        state.testLogs = state.testLogs.slice(0, 100);
+      } else {
+        state.logs.unshift(logEntry);
+        state.logs = state.logs.slice(0, 200);
+      }
+      return { state, changed: true, result: { releasedReservation, isTestRun, logEntry } };
     });
 
     sendJson(res, 200, {
       success: true,
+      testMode: released.isTestRun,
       releasedReservation: released.releasedReservation,
       log: released.logEntry,
     });
@@ -2171,10 +2396,17 @@ export async function handlePromoApiRequest(req: IncomingMessage, res: ServerRes
         titleId: r.titleId,
         title: r.title,
         category: r.category,
+        testMode: Boolean(r.isTest),
         expiresAt: new Date(r.expiresAtMs).toISOString(),
       })),
       recentHistory: state.history.slice(0, 20),
       recentFailures: state.logs.filter((l) => l.level === 'error' || l.level === 'warn').slice(0, 20),
+      testStats: {
+        testPublishedTotal: state.testHistory.length,
+        testRotationCursor: state.testRotationCursor,
+        recentTestHistory: state.testHistory.slice(0, 10),
+        recentTestLogs: state.testLogs.slice(0, 10),
+      },
     });
     return;
   }
