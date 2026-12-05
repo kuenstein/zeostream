@@ -3,11 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import https from 'node:https';
-import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
-
-const require = createRequire(import.meta.url);
 
 const UPSTREAM_ORIGIN = 'https://embed.vidrift.net';
 const UPSTREAM_HOST = 'embed.vidrift.net';
@@ -16,17 +13,28 @@ const BROWSER_UA =
 
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const MEDIA_TTL_MS = 6 * 60 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_TIMEOUT_MS = 4500;
 
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32);
 
-function getSigningSecret(): Buffer {
-  const seed = String(
+function getSharedSecretSeed(): string {
+  return String(
     process.env.PLAYER_TOKEN_SECRET ||
       process.env.PROXY_SECRET ||
+      process.env.SESSION_SECRET ||
       process.env.ANICHIN_API_KEY ||
+      process.env.TMDB_API_KEY ||
+      process.env.YOUTUBE_API_KEY ||
       ''
   ).trim();
+}
+
+function hasSharedSecret(): boolean {
+  return getSharedSecretSeed().length > 0;
+}
+
+function getSigningSecret(): Buffer {
+  const seed = getSharedSecretSeed();
   if (!seed) return EPHEMERAL_FALLBACK_SECRET;
   return crypto.createHmac('sha256', 'zeoz-player-gateway-v1').update(seed).digest();
 }
@@ -374,35 +382,42 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   if (existing && typeof existing === 'object' && !Buffer.isBuffer(existing)) {
     return existing as Record<string, unknown>;
   }
-  if (typeof existing === 'string') {
+  if (Buffer.isBuffer(existing)) {
     try {
-      return JSON.parse(existing) as Record<string, unknown>;
+      const raw = existing.toString('utf8').trim();
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
     } catch {
       return null;
     }
   }
-  return new Promise((resolve) => {
+  if (typeof existing === 'string') {
+    try {
+      const raw = existing.trim();
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
     const chunks: Buffer[] = [];
     let size = 0;
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
       if (size > 65536) {
-        resolve(null);
-        req.destroy();
-        return;
+        return null;
       }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8').trim();
-        resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
-      } catch {
-        resolve(null);
-      }
-    });
-    req.on('error', () => resolve(null));
-  });
+      chunks.push(buf);
+    }
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 function signMediaProxyUrl(
@@ -501,14 +516,27 @@ async function fetchUpstreamEmbedInfo(
       { timeoutMs: FETCH_TIMEOUT_MS, followOnlyUpstream: true }
     );
 
-    if (resp.status === 403 || resp.status === 404 || resp.status >= 500) {
+    if (resp.status === 404 || resp.status === 410) {
       return { available: false, finalUrl: resp.finalUrl, meta: null, rawSubTracks: [] };
     }
 
     const html = resp.body.toString('utf8');
+    const isChallengePage =
+      Boolean(resp.headers['cf-mitigated']) ||
+      /cf-chl|challenge-platform|attention required|just a moment\.\.\.|enable javascript and cookies to continue/i.test(
+        html
+      );
+
+    // Datacenter IPs (e.g. Vercel AWS Lambdas) frequently receive Cloudflare 403/429/503 challenges.
+    // Allow session creation so /embed/v/:token can fall back to the Tier B browser shell.
+    if (resp.status === 403 || resp.status === 429 || resp.status >= 500 || isChallengePage) {
+      return { available: true, finalUrl: targetUrl, meta: null, rawSubTracks: [] };
+    }
+
+    const hasEmbedMeta = /embedMeta\s*=\s*\{/.test(html);
     if (
       resp.status >= 400 ||
-      /no\s+tmdb\s+mapping|not\s+found|no\s+source|unavailable/i.test(html)
+      (!hasEmbedMeta && /no\s+tmdb\s+mapping|\bnot\s+found\b|no\s+source/i.test(html))
     ) {
       return { available: false, finalUrl: resp.finalUrl, meta: null, rawSubTracks: [] };
     }
@@ -576,7 +604,7 @@ async function fetchUpstreamEmbedInfo(
               'Sec-Fetch-Mode': 'cors',
               'Sec-Fetch-Site': 'same-origin',
             },
-            { timeoutMs: 4500, followOnlyUpstream: true }
+            { timeoutMs: 2000, followOnlyUpstream: true }
           );
           if (listResp.status >= 200 && listResp.status < 300) {
             const parsedList = JSON.parse(listResp.body.toString('utf8')) as {
@@ -675,13 +703,65 @@ async function probeSubtitleHasCues(rawUrl: string, referer: string): Promise<bo
             }
           : {}),
       },
-      { timeoutMs: 2400 }
+      { timeoutMs: 1600 }
     );
     if (resp.status < 200 || resp.status >= 300) return false;
     const text = resp.body.subarray(0, 24576).toString('utf8');
     return /\d{1,2}:\d{2}(?::\d{2})?[.,]\d{2,3}\s*-->\s*\d{1,2}:\d{2}/.test(text);
   } catch {
     return false;
+  }
+}
+
+function decodeFallbackSessionPayload(rawToken: string): PlayerSessionPayload | null {
+  const parts = String(rawToken || '').trim().split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, mac] = parts;
+  if (!encoded || !mac || !/^[A-Za-z0-9_-]+$/.test(encoded) || !/^[A-Za-z0-9_-]+$/.test(mac)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) return null;
+    const kind = parsed.kind === 'movie' || parsed.kind === 'tv' || parsed.kind === 'anilist' ? parsed.kind : null;
+    const id = positiveInt(parsed.id);
+    if (!kind || !id) return null;
+
+    const season = kind === 'tv' ? positiveInt(parsed.season, 999) ?? undefined : undefined;
+    const episode =
+      kind === 'tv' || kind === 'anilist' ? positiveInt(parsed.episode, 10000) ?? undefined : undefined;
+    if (kind === 'tv' && (!season || !episode)) return null;
+    if (kind === 'anilist' && !episode) return null;
+
+    const exp = Number(parsed.exp);
+    const now = Date.now();
+    if (!Number.isFinite(exp) || exp <= now || exp > now + SESSION_TTL_MS * 2) {
+      return null;
+    }
+
+    return {
+      v: 1,
+      kind,
+      id,
+      ...(season ? { season } : {}),
+      ...(episode ? { episode } : {}),
+      title: String(parsed.title || 'Stream').trim().slice(0, 140) || 'Stream',
+      brand: String(parsed.brand || 'ZeoStream').trim().slice(0, 60) || 'ZeoStream',
+      brandColor: sanitizeHexColor(parsed.brandColor, 'ffb020'),
+      brandLogo: sanitizeBrandLogo(parsed.brandLogo),
+      sub: String(parsed.sub || 'en').trim().toLowerCase().slice(0, 16) || 'en',
+      start: Math.max(0, Math.floor(Number(parsed.start) || 0)),
+      allowDownload: Boolean(parsed.allowDownload),
+      showTitle: parsed.showTitle !== false,
+      attemptToken:
+        typeof parsed.attemptToken === 'string' ? parsed.attemptToken.slice(0, 64) : undefined,
+      exp,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -1505,8 +1585,9 @@ function renderStandalonePlayerHtml(params: {
 function renderWrapperShellHtml(params: {
   session: PlayerSessionPayload;
   upstreamPath: string;
+  requestOrigin: string;
 }): string {
-  const { session, upstreamPath } = params;
+  const { session, upstreamPath, requestOrigin } = params;
   const pageTitle = escapeHtml(`${session.title} — ${session.brand}`);
 
   // Construct inner URL inside server script dynamically rather than putting upstream branding in parent DOM
@@ -1523,7 +1604,10 @@ function renderWrapperShellHtml(params: {
     sub: session.sub || 'en',
   });
   if (session.brandLogo) {
-    queryObj.set('brandLogo', session.brandLogo);
+    const absLogo = session.brandLogo.startsWith('/')
+      ? `${requestOrigin.replace(/\/+$/, '')}${session.brandLogo}`
+      : session.brandLogo;
+    queryObj.set('brandLogo', absLogo);
     queryObj.set('watermark', '1');
   }
   if (session.allowDownload) queryObj.set('download', '1');
@@ -1593,18 +1677,10 @@ let cachedHlsBundle: Buffer | null = null;
 
 function loadLocalHlsBundle(): Buffer | null {
   if (cachedHlsBundle) return cachedHlsBundle;
-  const candidates: string[] = [];
-  try {
-    candidates.push(require.resolve('hls.js/dist/hls.min.js'));
-  } catch {
-    // ignore
-  }
-  candidates.push(path.join(process.cwd(), 'node_modules/hls.js/dist/hls.min.js'));
-  for (const p of candidates) {
-    if (p && fs.existsSync(p)) {
-      cachedHlsBundle = fs.readFileSync(p);
-      return cachedHlsBundle;
-    }
+  const candidate = path.join(process.cwd(), 'node_modules/hls.js/dist/hls.min.js');
+  if (fs.existsSync(candidate)) {
+    cachedHlsBundle = fs.readFileSync(candidate);
+    return cachedHlsBundle;
   }
   return null;
 }
@@ -1624,6 +1700,12 @@ export async function handlePlayerApiRequest(req: IncomingMessage, res: ServerRe
     const trimmed = pathname.replace(/^\/api\/player\/?/, '');
     const parts = trimmed.split('/').filter(Boolean);
     action = parts[0] || '';
+    if (!action || action === '[action]') {
+      const qAction =
+        fullUrl.searchParams.get('action') ||
+        (req as { query?: { action?: string } }).query?.action;
+      if (typeof qAction === 'string') action = qAction.trim();
+    }
     if (parts[1]) pathToken = decodeURIComponent(parts[1]);
   }
 
@@ -1686,15 +1768,23 @@ export async function handlePlayerApiRequest(req: IncomingMessage, res: ServerRe
         ...(cleanSub !== 'en'
           ? info.rawSubTracks.filter((t) => !matchesPref(t, cleanSub) && matchesPref(t, 'en'))
           : []),
-      ].slice(0, 3);
+      ].slice(0, 2);
 
-      for (const cand of ordered) {
-        const valid = await probeSubtitleHasCues(cand.rawUrl, info.finalUrl);
-        if (valid) {
-          verifiedSubCode = cand.code;
-          break;
+      if (ordered.length > 0) {
+        const probeResults = await Promise.all(
+          ordered.map(async (cand) => ({
+            code: cand.code,
+            valid: await probeSubtitleHasCues(cand.rawUrl, info.finalUrl),
+          }))
+        );
+        const firstValid = probeResults.find((r) => r.valid);
+        for (const r of probeResults) {
+          if (r.valid) break;
+          brokenSubCodes.push(r.code);
         }
-        brokenSubCodes.push(cand.code);
+        if (firstValid) {
+          verifiedSubCode = firstValid.code;
+        }
       }
     }
 
@@ -1738,7 +1828,10 @@ export async function handlePlayerApiRequest(req: IncomingMessage, res: ServerRe
   // 2. GET /embed/v/:token or /api/player/frame?t=:token -> serves self-hosted HTML player or wrapper shell
   if (action === 'frame') {
     const token = pathToken || String(fullUrl.searchParams.get('t') || '').trim();
-    const session = verifyToken<PlayerSessionPayload>(token);
+    const sharedSecretConfigured = hasSharedSecret();
+    const session =
+      verifyToken<PlayerSessionPayload>(token) ||
+      (!sharedSecretConfigured ? decodeFallbackSessionPayload(token) : null);
     if (!session) {
       sendText(res, 403, 'text/plain; charset=utf-8', 'Playback session expired or invalid.');
       return;
@@ -1755,7 +1848,16 @@ export async function handlePlayerApiRequest(req: IncomingMessage, res: ServerRe
       return;
     }
 
-    const info = await fetchUpstreamEmbedInfo(upstreamPath, getRequestOrigin(req));
+    const reqOrigin = getRequestOrigin(req);
+
+    // Without a shared secret across Vercel Lambda instances, signed /api/player/media tokens
+    // would fail verification on separate containers; serve Tier B directly.
+    if (process.env.VERCEL && !sharedSecretConfigured) {
+      sendHtml(res, 200, renderWrapperShellHtml({ session, upstreamPath, requestOrigin: reqOrigin }));
+      return;
+    }
+
+    const info = await fetchUpstreamEmbedInfo(upstreamPath, reqOrigin);
     if (!info.available) {
       sendHtml(
         res,
@@ -1787,7 +1889,7 @@ export async function handlePlayerApiRequest(req: IncomingMessage, res: ServerRe
     }
 
     // Fallback when upstream only serves dynamic JS-challenged sources
-    sendHtml(res, 200, renderWrapperShellHtml({ session, upstreamPath }));
+    sendHtml(res, 200, renderWrapperShellHtml({ session, upstreamPath, requestOrigin: reqOrigin }));
     return;
   }
 

@@ -416,32 +416,42 @@ export async function prepareAdultFilmPlayback(params: {
   if (!tmdbId || server !== 'vidrift') return '';
 
   const cleanBrand = String(brandName || 'ZeoStream').trim() || 'ZeoStream';
-  const res = await fetch('/api/player/session', {
-    method: 'POST',
-    signal,
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      kind: 'movie',
-      id: tmdbId,
-      title: film.title || 'Stream',
-      brand: cleanBrand,
-      brandColor: 'ffb020',
-      brandLogo: '/assets/aistudio/zeostream_635152bf.png',
-      sub: 'en',
-      allowDownload: allowVidriftDownload,
-      showTitle: true,
-    }),
-  });
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), 15000);
 
-  const data = (await res.json().catch(() => null)) as { ok?: boolean; embedUrl?: string } | null;
-  if (!res.ok || !data?.ok || !data.embedUrl) {
-    throw new Error('Not available yet.');
+  try {
+    const res = await fetch('/api/player/session', {
+      method: 'POST',
+      signal: controller.signal,
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        kind: 'movie',
+        id: tmdbId,
+        title: film.title || 'Stream',
+        brand: cleanBrand,
+        brandColor: 'ffb020',
+        brandLogo: '/assets/aistudio/zeostream_635152bf.png',
+        sub: 'en',
+        allowDownload: allowVidriftDownload,
+        showTitle: true,
+      }),
+    });
+
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; embedUrl?: string } | null;
+    if (!res.ok || !data?.ok || !data.embedUrl) {
+      throw new Error('Not available yet.');
+    }
+    return sanitizeAdultEmbedUrl(data.embedUrl);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
-  return sanitizeAdultEmbedUrl(data.embedUrl);
 }
 
 export function buildAdultFilmEmbedUrl(
