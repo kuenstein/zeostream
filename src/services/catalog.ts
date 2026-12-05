@@ -15,6 +15,16 @@ import {
   searchDramas,
   verifyDramaPlayable,
 } from './dramas';
+import {
+  extractSlugSearchHints,
+  getCandidateSlugs,
+  isRawTitleId,
+  isValidSlugFormat,
+  registerTitleSlug,
+  resolveLocalSlug,
+  setResolvedSlugMapping,
+  slugifyTitleName,
+} from '../utils/watchSlug';
 
 export const BRAND_LOGO_URL = '/assets/aistudio/zeostream_635152bf.png';
 export const BRAND_EMBLEM_URL = '/zeo-emblem.svg';
@@ -1674,6 +1684,49 @@ export async function ensureTitlePrepared(item: CatalogItem): Promise<CatalogIte
   return prepared;
 }
 
+const syncedSlugSessionMap = new Map<string, string>();
+
+export async function persistTitleSlugToFirestore(item: CatalogItem): Promise<string> {
+  const localSlug = registerTitleSlug(item);
+  if (item.category === 'AI Dramas') return localSlug;
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return localSlug;
+
+  const alreadySynced = syncedSlugSessionMap.get(item.titleId);
+  if (alreadySynced) return alreadySynced;
+
+  const candidates = getCandidateSlugs(item).filter((c) => isValidSlugFormat(c));
+  for (const cand of candidates) {
+    try {
+      const slugRef = doc(db, 'titleSlugs', cand);
+      const snap = await getDoc(slugRef);
+      if (snap.exists()) {
+        const existingTitleId = String(snap.data()?.titleId || '');
+        if (existingTitleId === item.titleId) {
+          setResolvedSlugMapping(cand, item);
+          syncedSlugSessionMap.set(item.titleId, cand);
+          return cand;
+        }
+        continue;
+      }
+      await setDoc(slugRef, {
+        slug: cand,
+        titleId: item.titleId,
+        category: item.category,
+        externalId: item.externalId,
+        name: item.name.slice(0, 250),
+        ...(item.year ? { year: item.year.slice(0, 16) } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      setResolvedSlugMapping(cand, item);
+      syncedSlugSessionMap.set(item.titleId, cand);
+      return cand;
+    } catch {
+      // Non-fatal if rule/network blocks speculative write; try next or fall back locally
+    }
+  }
+  return localSlug;
+}
+
 export async function persistTitleToFirestore(item: CatalogItem): Promise<void> {
   if (item.category === 'AI Dramas') return;
   if (!auth.currentUser || !auth.currentUser.emailVerified) return;
@@ -1698,6 +1751,7 @@ export async function persistTitleToFirestore(item: CatalogItem): Promise<void> 
       },
       { merge: true }
     );
+    void persistTitleSlugToFirestore(item);
   } catch (error) {
     console.warn('Could not persist title metadata:', error);
   }
@@ -1823,6 +1877,128 @@ export async function loadTitleById(titleId: string): Promise<CatalogItem | null
 
 export function cacheTitleLocally(item: CatalogItem): void {
   writeStorage(`${TITLE_CACHE_PREFIX}${item.titleId}`, item);
+  registerTitleSlug(item);
+}
+
+function pickBestCandidateForSlug(
+  candidates: CatalogItem[],
+  hints: ReturnType<typeof extractSlugSearchHints>
+): CatalogItem | null {
+  if (candidates.length === 0) return null;
+
+  // 1. Exact full slug match (including titles whose name naturally ends in a year like Blade Runner 2099)
+  const exactFull = candidates.find(
+    (c) =>
+      slugifyTitleName(c.name) === hints.targetSlug &&
+      (!hints.categoryHint || c.category === hints.categoryHint)
+  );
+  if (exactFull) return exactFull;
+
+  // 2. Exact base slug match with optional year / category disambiguation
+  const exactBase = candidates.find(
+    (c) =>
+      slugifyTitleName(c.name) === hints.baseSlug &&
+      (!hints.yearHint || String(c.year || '').startsWith(hints.yearHint)) &&
+      (!hints.categoryHint || c.category === hints.categoryHint)
+  );
+  if (exactBase) return exactBase;
+
+  // 3. Fallback: exact base slug ignoring year if search omitted release year
+  const exactNameOnly = candidates.find(
+    (c) => slugifyTitleName(c.name) === hints.baseSlug
+  );
+  if (exactNameOnly) return exactNameOnly;
+
+  return null;
+}
+
+export async function loadTitleBySlugOrId(
+  routeParam: string,
+  options?: { titleIdHint?: string }
+): Promise<{ item: CatalogItem; canonicalSlug: string } | null> {
+  const raw = String(routeParam || '').trim();
+  if (!raw) return null;
+
+  // 1. Legacy raw titleId (/watch/movie_1280115, /watch/series_171802, /watch/anime_21, /watch/zs_...)
+  if (isRawTitleId(raw)) {
+    const item = await loadTitleById(raw);
+    if (!item) return null;
+    const canonicalSlug = registerTitleSlug(item);
+    return { item, canonicalSlug };
+  }
+
+  const normalizedSlug = raw.toLowerCase();
+
+  // 2. Explicit titleId hint passed via React Router location state from internal links
+  if (options?.titleIdHint) {
+    const item = await loadTitleById(options.titleIdHint);
+    if (item) {
+      const canonicalSlug = isValidSlugFormat(normalizedSlug)
+        ? normalizedSlug
+        : registerTitleSlug(item);
+      setResolvedSlugMapping(canonicalSlug, item);
+      return { item, canonicalSlug };
+    }
+  }
+
+  // 3. Instant local slug registry
+  const localMatch = resolveLocalSlug(normalizedSlug);
+  if (localMatch?.titleId) {
+    const item = await loadTitleById(localMatch.titleId);
+    if (item) {
+      return { item, canonicalSlug: localMatch.slug };
+    }
+  }
+
+  // 4. Shared Firestore slug lookup (Movies, TV Series, Anime)
+  if (isValidSlugFormat(normalizedSlug)) {
+    try {
+      const snap = await getDoc(doc(db, 'titleSlugs', normalizedSlug));
+      if (snap.exists()) {
+        const targetId = String(snap.data()?.titleId || '').trim();
+        if (targetId) {
+          const item = await loadTitleById(targetId);
+          if (item) {
+            setResolvedSlugMapping(normalizedSlug, item);
+            return { item, canonicalSlug: normalizedSlug };
+          }
+        }
+      }
+    } catch {
+      // Fall through to live search fallback
+    }
+  }
+
+  // 5. Live multi-catalog search fallback (supports incognito links & live Anichin AI Dramas)
+  const hints = extractSlugSearchHints(normalizedSlug);
+  const queryAttempts: string[] = [];
+  if (hints.words.length >= 2) queryAttempts.push(hints.words);
+  if (hints.baseWords.length >= 2 && hints.baseWords !== hints.words) {
+    queryAttempts.push(hints.baseWords);
+  }
+
+  for (const q of queryAttempts) {
+    try {
+      const results = await searchAllCatalog(q, hints.categoryHint);
+      const matched = pickBestCandidateForSlug(results, hints);
+      if (matched) {
+        const prepared = await ensureTitlePrepared(matched);
+        const canonicalSlug = isValidSlugFormat(normalizedSlug)
+          ? normalizedSlug
+          : registerTitleSlug(prepared);
+        setResolvedSlugMapping(canonicalSlug, prepared);
+        cacheTitleLocally(prepared);
+        if (prepared.category !== 'AI Dramas') {
+          void persistTitleToFirestore(prepared);
+        }
+        return { item: prepared, canonicalSlug };
+      }
+    } catch {
+      // Try next query variant
+    }
+  }
+
+  return null;
 }
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;

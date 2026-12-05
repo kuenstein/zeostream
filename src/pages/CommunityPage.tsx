@@ -68,6 +68,7 @@ import {
   CommunityReply,
   PublicProfile,
 } from '../types/anime';
+import { buildWatchPath } from '../utils/watchSlug';
 
 type SortMode = 'New' | 'Hot' | 'Top';
 
@@ -1071,7 +1072,13 @@ export function CommunityPage() {
                     {post.attachedTitleId && post.attachedTitleName && (
                       <div className="rounded-xl bg-canvas/80 border border-strong p-2.5 sm:p-3 flex items-center justify-between gap-2.5 sm:gap-3">
                         <Link
-                          to={`/watch/${encodeURIComponent(post.attachedTitleId)}`}
+                          to={buildWatchPath({
+                            titleId: post.attachedTitleId,
+                            name: post.attachedTitleName,
+                            year: post.attachedTitleYear,
+                            category: post.attachedTitleCategory,
+                          })}
+                          state={{ titleIdHint: post.attachedTitleId }}
                           className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 group"
                         >
                           {post.attachedTitlePoster ? (
@@ -1099,7 +1106,13 @@ export function CommunityPage() {
                           </div>
                         </Link>
                         <Link
-                          to={`/watch/${encodeURIComponent(post.attachedTitleId)}`}
+                          to={buildWatchPath({
+                            titleId: post.attachedTitleId,
+                            name: post.attachedTitleName,
+                            year: post.attachedTitleYear,
+                            category: post.attachedTitleCategory,
+                          })}
+                          state={{ titleIdHint: post.attachedTitleId }}
                           className="min-h-[30px] sm:min-h-[36px] px-2.5 sm:px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-contrast text-[11px] sm:text-xs font-semibold inline-flex items-center shrink-0 whitespace-nowrap"
                         >
                           Watch
@@ -1596,7 +1609,13 @@ export function CommunityPage() {
               {activePost.attachedTitleId && activePost.attachedTitleName && (
                 <div className="rounded-xl bg-canvas border border-strong p-2.5 sm:p-3 flex items-center justify-between gap-2.5 sm:gap-3">
                   <Link
-                    to={`/watch/${encodeURIComponent(activePost.attachedTitleId)}`}
+                    to={buildWatchPath({
+                      titleId: activePost.attachedTitleId,
+                      name: activePost.attachedTitleName,
+                      year: activePost.attachedTitleYear,
+                      category: activePost.attachedTitleCategory,
+                    })}
+                    state={{ titleIdHint: activePost.attachedTitleId }}
                     className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1"
                   >
                     {activePost.attachedTitlePoster && (
@@ -1620,7 +1639,13 @@ export function CommunityPage() {
                     </div>
                   </Link>
                   <Link
-                    to={`/watch/${encodeURIComponent(activePost.attachedTitleId)}`}
+                    to={buildWatchPath({
+                      titleId: activePost.attachedTitleId,
+                      name: activePost.attachedTitleName,
+                      year: activePost.attachedTitleYear,
+                      category: activePost.attachedTitleCategory,
+                    })}
+                    state={{ titleIdHint: activePost.attachedTitleId }}
                     className="min-h-[30px] sm:min-h-[36px] px-3 sm:px-4 rounded-lg bg-accent text-accent-contrast text-[11px] sm:text-xs font-semibold inline-flex items-center shrink-0 whitespace-nowrap"
                   >
                     Watch now

@@ -52,6 +52,7 @@ import {
   isDramaUnplayable,
 } from '../services/dramas';
 import { CatalogCategory, CatalogItem, DramaRegion } from '../types/anime';
+import { buildWatchPath } from '../utils/watchSlug';
 
 export function HomePage() {
   const { user, openAuthModal, savedTitles, watchHistory, clearWatchHistory } = useAuth();
@@ -599,7 +600,9 @@ export function HomePage() {
         }
         cacheTitleLocally(prepared);
         void persistTitleToFirestore(prepared);
-        navigate(`/watch/${encodeURIComponent(prepared.titleId)}`, { state: { item: prepared } });
+        navigate(buildWatchPath(prepared), {
+          state: { item: prepared, titleIdHint: prepared.titleId },
+        });
       } finally {
         setOpeningId(null);
       }

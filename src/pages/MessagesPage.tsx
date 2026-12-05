@@ -48,6 +48,7 @@ import {
   PublicProfile,
   StaffDirectoryEntry,
 } from '../types/anime';
+import { buildWatchPath } from '../utils/watchSlug';
 
 export function MessagesPage() {
   const { user, authReady, publicProfile, isAdmin, isSuperAdmin, isModerator, openAuthModal } =
@@ -1269,7 +1270,12 @@ export function MessagesPage() {
 
                               {msg.sharedTitleId && msg.sharedTitleName && (
                                 <Link
-                                  to={`/watch/${encodeURIComponent(msg.sharedTitleId)}`}
+                                  to={buildWatchPath({
+                                    titleId: msg.sharedTitleId,
+                                    name: msg.sharedTitleName,
+                                    category: msg.sharedTitleCategory,
+                                  })}
+                                  state={{ titleIdHint: msg.sharedTitleId }}
                                   className={`flex items-center gap-2.5 rounded-xl p-2 border transition-colors ${
                                     isMine
                                       ? 'bg-black/20 border-white/20 hover:bg-black/30'

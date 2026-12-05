@@ -87,6 +87,21 @@
       },
       "required": ["titleId", "category", "externalId", "name", "updatedAt"]
     },
+    "TitleSlugMapping": {
+      "title": "TitleSlugMapping",
+      "description": "Immutable mapping from clean lowercase title slug to canonical catalog titleId for resolving shared watch links across devices.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-z0-9\\-]+$" },
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series"] },
+        "externalId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "year": { "type": "string", "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "titleId", "category", "externalId", "name", "updatedAt"]
+    },
     "PublicProfile": {
       "title": "PublicProfile",
       "description": "Publicly addressable community profile isolated from PII.",
@@ -741,6 +756,10 @@
     "/titles/{titleId}": {
       "schema": { "$ref": "#/entities/TitleCatalogItem" },
       "description": "Shared anime catalog metadata records."
+    },
+    "/titleSlugs/{slug}": {
+      "schema": { "$ref": "#/entities/TitleSlugMapping" },
+      "description": "Public read-only, immutable title slug lookup records resolving clean watch URLs to canonical catalog IDs."
     },
     "/publicProfiles/{profileId}": {
       "schema": { "$ref": "#/entities/PublicProfile" },

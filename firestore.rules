@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSlugId(slug) {
+      return slug is string && slug.size() >= 1 && slug.size() <= 160 && slug.matches('^[a-z0-9\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -468,6 +472,18 @@ service cloud.firestore {
         && (!('seasons' in data) || (data.seasons is number && data.seasons >= 0 && data.seasons <= 999))
         && (!('episodes' in data) || (data.episodes is number && data.episodes >= 0 && data.episodes <= 10000))
         && (!('trailerYoutubeId' in data) || (data.trailerYoutubeId is string && data.trailerYoutubeId.size() <= 32))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTitleSlugMapping(data, slug) {
+      return data.keys().hasAll(['slug', 'titleId', 'category', 'externalId', 'name', 'updatedAt'])
+        && data.keys().hasOnly(['slug', 'titleId', 'category', 'externalId', 'name', 'year', 'updatedAt'])
+        && isValidSlugId(data.slug) && data.slug == slug
+        && isValidId(data.titleId)
+        && data.category is string && data.category in ['Anime', 'Movies', 'TV Series']
+        && data.externalId is number && data.externalId > 0
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 250
+        && (!('year' in data) || (data.year is string && data.year.size() <= 16))
         && data.updatedAt is timestamp;
     }
 
@@ -1461,6 +1477,17 @@ service cloud.firestore {
         && incoming().externalId == existing().externalId
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'poster', 'backdrop', 'year', 'synopsis', 'genres', 'embedBase', 'seasons', 'episodes', 'trailerYoutubeId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /titleSlugs/{slug} {
+      allow get: if isValidSlugId(slug);
+      allow list: if false;
+      allow create: if isValidSlugId(slug)
+        && isVerified()
+        && isValidTitleSlugMapping(incoming(), slug)
+        && incoming().updatedAt == request.time;
+      allow update: if false;
       allow delete: if false;
     }
 

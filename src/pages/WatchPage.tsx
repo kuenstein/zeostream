@@ -43,9 +43,15 @@ import {
   cacheTitleLocally,
   dedupeItems,
   ensureTitlePrepared,
-  loadTitleById,
+  loadTitleBySlugOrId,
   persistTitleToFirestore,
 } from '../services/catalog';
+import {
+  buildWatchPath,
+  isRawTitleId,
+  registerTitleSlug,
+  resolveLocalSlug,
+} from '../utils/watchSlug';
 import {
   FALLBACK_ORDER,
   fetchAndParseVidriftSubtitle,
@@ -107,8 +113,21 @@ export function WatchPage() {
 
   const serverLabels = branding.serverLabels;
 
-  const stateItem = (location.state as { item?: CatalogItem } | null)?.item || null;
+  const locationState =
+    (location.state as { item?: CatalogItem; titleIdHint?: string } | null) || null;
+  const stateItem = locationState?.item || null;
+  const titleIdHint = locationState?.titleIdHint || '';
+  const initialResolvedId =
+    stateItem?.titleId ||
+    titleIdHint ||
+    resolveLocalSlug(id || '')?.titleId ||
+    (isRawTitleId(id || '') ? id || '' : '');
+
   const [item, setItem] = useState<CatalogItem | null>(stateItem);
+  const [loadedForParam, setLoadedForParam] = useState<string>(() =>
+    stateItem ? id || '' : ''
+  );
+  const activeTitleIdRef = useRef<string>(stateItem?.titleId || '');
   const [loadingTitle, setLoadingTitle] = useState(!stateItem);
   const [savingList, setSavingList] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
@@ -138,7 +157,7 @@ export function WatchPage() {
       : visibleServers[0] || 'vidrift';
   }, [searchParams, visibleServers, branding.defaultServer]);
 
-  const savedEp = id ? getLastEpisode(id) : null;
+  const savedEp = initialResolvedId ? getLastEpisode(initialResolvedId) : null;
   const [season, setSeason] = useState<number>(() => {
     const p = Number(searchParams.get('season'));
     if (Number.isSafeInteger(p) && p > 0) return p;
@@ -286,7 +305,21 @@ export function WatchPage() {
   useEffect(() => {
     if (prevRouteIdRef.current === id) return;
     prevRouteIdRef.current = id;
-    const nextSaved = id ? getLastEpisode(id) : null;
+
+    const incomingTitleId =
+      stateItem?.titleId ||
+      titleIdHint ||
+      resolveLocalSlug(id || '')?.titleId ||
+      (isRawTitleId(id || '') ? id || '' : '');
+
+    // Canonical slug rewrite on the exact same already-loaded title -> keep player & state intact
+    if (incomingTitleId && activeTitleIdRef.current === incomingTitleId && item?.titleId === incomingTitleId) {
+      setLoadedForParam(id || '');
+      setLoadingTitle(false);
+      return;
+    }
+
+    const nextSaved = incomingTitleId ? getLastEpisode(incomingTitleId) : null;
     const nextParamSeason = Number(searchParams.get('season'));
     const nextParamEpisode = Number(searchParams.get('episode'));
     setSeason(
@@ -311,11 +344,15 @@ export function WatchPage() {
     setStatusError(false);
     setExhausted(false);
     setEmbedUrl('');
-    if (stateItem && stateItem.titleId === id) {
+    if (stateItem && (!incomingTitleId || stateItem.titleId === incomingTitleId)) {
+      activeTitleIdRef.current = stateItem.titleId;
       setItem(stateItem);
+      setLoadedForParam(id || '');
       setLoadingTitle(false);
     } else {
+      activeTitleIdRef.current = '';
       setItem(null);
+      setLoadedForParam('');
       setLoadingTitle(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -323,45 +360,100 @@ export function WatchPage() {
 
   const stateItemRef = useRef(stateItem);
   stateItemRef.current = stateItem;
+  const titleIdHintRef = useRef(titleIdHint);
+  titleIdHintRef.current = titleIdHint;
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
 
-  // Load title metadata
+  // Load title metadata & canonicalize legacy raw ID URLs to clean title slugs
   useEffect(() => {
     if (!id) return;
     let active = true;
-    const init = async () => {
-      const initial = stateItemRef.current;
-      if (initial && initial.titleId === id) {
-        const prepared = await ensureTitlePrepared(initial);
-        if (!active) return;
-        setItem(prepared);
-        cacheTitleLocally(prepared);
-        void persistTitleToFirestore(prepared);
-        setLoadingTitle(false);
-        return;
-      }
-      setLoadingTitle(true);
-      const loaded = await loadTitleById(id);
+
+    const finalizeLoadedItem = (resolved: CatalogItem, preferredSlug?: string) => {
       if (!active) return;
-      if (loaded) {
-        const prepared = await ensureTitlePrepared(loaded);
-        if (!active) return;
-        setItem(prepared);
-        cacheTitleLocally(prepared);
-        void persistTitleToFirestore(prepared);
+      activeTitleIdRef.current = resolved.titleId;
+      setItem(resolved);
+      cacheTitleLocally(resolved);
+      void persistTitleToFirestore(resolved);
+
+      const canonicalSlug = preferredSlug || registerTitleSlug(resolved);
+      if (
+        !searchParamsRef.current.get('season') &&
+        !searchParamsRef.current.get('episode') &&
+        resolved.category !== 'Movies'
+      ) {
+        const restored = getLastEpisode(resolved.titleId);
+        if (restored) {
+          setSeason(restored.season);
+          setEpisode(restored.episode);
+        }
+      }
+
+      if (canonicalSlug && id !== canonicalSlug) {
+        const cleanParams = new URLSearchParams(searchParamsRef.current);
+        cleanParams.delete('source');
+        const qs = cleanParams.toString();
+        setLoadedForParam(canonicalSlug);
+        navigate(
+          `/watch/${encodeURIComponent(canonicalSlug)}${qs ? `?${qs}` : ''}`,
+          {
+            replace: true,
+            state: { item: resolved, titleIdHint: resolved.titleId },
+          }
+        );
       } else {
-        setItem(null);
+        setLoadedForParam(id);
       }
       setLoadingTitle(false);
+    };
+
+    const init = async () => {
+      const initial = stateItemRef.current;
+      if (initial) {
+        const initialSlug = registerTitleSlug(initial);
+        const matchesRoute =
+          initial.titleId === id ||
+          initialSlug === id.toLowerCase() ||
+          resolveLocalSlug(id)?.titleId === initial.titleId;
+        if (matchesRoute) {
+          const prepared = await ensureTitlePrepared(initial);
+          if (!active) return;
+          finalizeLoadedItem(
+            prepared,
+            !isRawTitleId(id) && id.toLowerCase() === initialSlug ? initialSlug : undefined
+          );
+          return;
+        }
+      }
+
+      setLoadingTitle(true);
+      const resolved = await loadTitleBySlugOrId(id, {
+        titleIdHint: titleIdHintRef.current || undefined,
+      });
+      if (!active) return;
+      if (resolved) {
+        const prepared = await ensureTitlePrepared(resolved.item);
+        if (!active) return;
+        const nextSlug = isRawTitleId(id) ? registerTitleSlug(prepared) : resolved.canonicalSlug;
+        finalizeLoadedItem(prepared, nextSlug);
+      } else {
+        activeTitleIdRef.current = '';
+        setItem(null);
+        setLoadedForParam('');
+        setLoadingTitle(false);
+      }
     };
     void init();
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   // Load episode inventory
   useEffect(() => {
-    if (playbackLocked || !item || item.titleId !== id) return;
+    if (playbackLocked || !item || loadedForParam !== (id || '')) return;
     if (item.category === 'Movies') {
       setInventory([]);
       setInventoryReady(true);
@@ -411,7 +503,7 @@ export function WatchPage() {
 
   // Sync query params & watch history
   useEffect(() => {
-    if (playbackLocked || !item || item.titleId !== id) return;
+    if (playbackLocked || !item || loadedForParam !== (id || '')) return;
     setManualSeason(String(season));
     setManualEpisode(String(episode));
     const next = new URLSearchParams(searchParams);
@@ -425,7 +517,7 @@ export function WatchPage() {
     }
     void recordWatchHistory(item, season, episode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, item?.titleId, season, episode, user?.uid, playbackLocked]);
+  }, [id, item?.titleId, loadedForParam, season, episode, user?.uid, playbackLocked]);
 
   const nextUntriedServer = useCallback(
     (targetItem: CatalogItem, targetSeason: number): ServerKey | null => {
@@ -658,8 +750,8 @@ export function WatchPage() {
       setSeason(1);
       setEpisode(1);
       setMoreDramas((prev) => prev.filter((d) => d.titleId !== target.titleId));
-      navigate(`/watch/${encodeURIComponent(target.titleId)}?season=1&episode=1`, {
-        state: { item: target },
+      navigate(buildWatchPath(target, { season: 1, episode: 1 }), {
+        state: { item: target, titleIdHint: target.titleId },
         replace: replaceHistory,
       });
     },
@@ -734,7 +826,7 @@ export function WatchPage() {
     if (
       playbackLocked ||
       !item ||
-      item.titleId !== id ||
+      loadedForParam !== (id || '') ||
       item.category !== 'AI Dramas' ||
       categoryBlocked
     ) {
