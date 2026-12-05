@@ -689,28 +689,44 @@ export function applyBrandingToDom(
     root.setAttribute('data-christmas', options.christmasEnabled ? 'true' : 'false');
   }
 
-  const suffix = config.tagline ? config.tagline.slice(0, 60) : 'Stream & Discover';
-  const fullTitle = `${config.appName} — ${suffix}`;
-  if (document.title !== fullTitle) {
-    document.title = fullTitle;
-  }
+  const isHomeRoute =
+    typeof window === 'undefined' ||
+    window.location.pathname === '/' ||
+    window.location.pathname === '';
 
-  const setMeta = (selector: string, content: string) => {
-    if (!content) return;
-    const el = document.querySelector(selector) as HTMLMetaElement | null;
-    if (el && el.getAttribute('content') !== content) {
-      el.setAttribute('content', content);
+  if (isHomeRoute) {
+    const cleanAppName = String(config.appName || 'ZeoStream').replace(/&amp;/gi, '&').trim();
+    const cleanTagline = String(config.tagline || '').replace(/&amp;/gi, '&').trim();
+    const isDefaultBrand = cleanAppName.toLowerCase() === 'zeostream';
+    const fullTitle = isDefaultBrand
+      ? 'ZeoStream — Stream Movies, TV, Anime & AI Dramas'
+      : cleanTagline
+        ? `${cleanAppName} — ${cleanTagline}`.slice(0, 60).trim()
+        : `${cleanAppName} — Stream Movies, TV, Anime & AI Dramas`;
+    if (document.title !== fullTitle) {
+      document.title = fullTitle;
     }
-  };
-  const description =
-    config.tagline ||
-    'Discover, track, and stream movies, TV series, anime, and AI dramas with multi-server playback, watch history, custom playlists, and community discussions.';
-  setMeta('meta[name="description"]', description);
-  setMeta('meta[property="og:title"]', fullTitle);
-  setMeta('meta[property="og:description"]', description);
-  setMeta('meta[property="og:site_name"]', config.appName);
-  setMeta('meta[name="twitter:title"]', fullTitle);
-  setMeta('meta[name="twitter:description"]', description);
+
+    const setMeta = (selector: string, content: string) => {
+      if (!content) return;
+      const el = document.querySelector(selector) as HTMLMetaElement | null;
+      if (el && el.getAttribute('content') !== content) {
+        el.setAttribute('content', content);
+      }
+    };
+    const defaultDescription =
+      'Watch movies, TV series, anime & AI dramas on ZeoStream. Enjoy multi-server streaming, episode tracking, custom watchlists & live community discussions.';
+    const description =
+      isDefaultBrand || !cleanTagline || cleanTagline.length < 95
+        ? defaultDescription
+        : cleanTagline.slice(0, 160);
+    setMeta('meta[name="description"]', description);
+    setMeta('meta[property="og:title"]', fullTitle);
+    setMeta('meta[property="og:description"]', description);
+    setMeta('meta[property="og:site_name"]', cleanAppName);
+    setMeta('meta[name="twitter:title"]', fullTitle);
+    setMeta('meta[name="twitter:description"]', description);
+  }
 
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta && themeMeta.getAttribute('content') !== config.bgCanvas) {

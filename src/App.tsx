@@ -63,6 +63,21 @@ const ResetPasswordPage = lazy(() =>
 const WatchPage = lazy(() =>
   import('./pages/WatchPage').then((m) => ({ default: m.WatchPage }))
 );
+const CollectionsPage = lazy(() =>
+  import('./pages/CollectionsPage').then((m) => ({ default: m.CollectionsPage }))
+);
+const AboutPage = lazy(() =>
+  import('./pages/TrustPages').then((m) => ({ default: m.AboutPage }))
+);
+const PrivacyPolicyPage = lazy(() =>
+  import('./pages/TrustPages').then((m) => ({ default: m.PrivacyPolicyPage }))
+);
+const TermsOfServicePage = lazy(() =>
+  import('./pages/TrustPages').then((m) => ({ default: m.TermsOfServicePage }))
+);
+const DmcaPage = lazy(() =>
+  import('./pages/TrustPages').then((m) => ({ default: m.DmcaPage }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -96,6 +111,16 @@ export default function App() {
                 <Route path="/" element={<HomePage />} />
                 <Route path="/title/:id" element={<TitleDetailsPage />} />
                 <Route path="/watch/:id" element={<WatchPage />} />
+                <Route path="/anime/:id" element={<WatchPage />} />
+                <Route path="/movies/:id" element={<WatchPage />} />
+                <Route path="/series/:id" element={<WatchPage />} />
+                <Route path="/dramas/:id" element={<WatchPage />} />
+                <Route path="/collections" element={<CollectionsPage />} />
+                <Route path="/collections/:slug" element={<CollectionsPage />} />
+                <Route path="/about" element={<AboutPage />} />
+                <Route path="/privacy" element={<PrivacyPolicyPage />} />
+                <Route path="/terms" element={<TermsOfServicePage />} />
+                <Route path="/dmca" element={<DmcaPage />} />
                 <Route path="/account" element={<AccountPage />} />
                 <Route path="/rebrand" element={<AdminBrandingPage />} />
                 <Route path="/admin_branding" element={<AdminBrandingPage />} />

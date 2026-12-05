@@ -10,6 +10,11 @@ import { handleDramasApiRequest } from './api/_dramasCore.ts';
 import { handleKaraokeApiRequest } from './api/_karaokeCore.ts';
 import { handlePlayerApiRequest } from './api/_playerCore.ts';
 import { handleRegionalApiRequest } from './api/_regionalCore.ts';
+import {
+  handleSeoRenderRequest,
+  handleSitemapRequest,
+  isBotUserAgent,
+} from './api/_seoCore.ts';
 import { handleYoutubeApiRequest } from './api/_youtubeCore.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -19,6 +24,18 @@ async function startServer(): Promise<void> {
   const httpServer = http.createServer(app);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/sitemap.xml', (req: Request, res: Response) => {
+    void handleSitemapRequest(req, res);
+  });
+
+  app.use('/api/seo/sitemap', (req: Request, res: Response) => {
+    void handleSitemapRequest(req, res);
+  });
+
+  app.use('/api/seo/render', (req: Request, res: Response) => {
+    void handleSeoRenderRequest(req, res);
+  });
 
   app.use('/api/dramas', (req: Request, res: Response) => {
     void handleDramasApiRequest(req, res);
@@ -50,6 +67,23 @@ async function startServer(): Promise<void> {
 
   app.get('/embed/v/:token', (req: Request, res: Response) => {
     void handlePlayerApiRequest(req, res);
+  });
+
+  app.use((req: Request, res: Response, next) => {
+    if (
+      req.method === 'GET' &&
+      isBotUserAgent(req.headers['user-agent']) &&
+      !req.path.startsWith('/api/') &&
+      !req.path.startsWith('/assets/') &&
+      !/\.[a-z0-9]{2,6}$/i.test(req.path) &&
+      /^\/($|about|privacy|terms|dmca|collections(\/|$)|(watch|anime|movies|series|dramas)\/)/.test(
+        req.path
+      )
+    ) {
+      void handleSeoRenderRequest(req, res, req.path);
+      return;
+    }
+    next();
   });
 
   const isProd = process.env.NODE_ENV === 'production';

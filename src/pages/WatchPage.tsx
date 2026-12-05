@@ -52,6 +52,7 @@ import {
   registerTitleSlug,
   resolveLocalSlug,
 } from '../utils/watchSlug';
+import { applyTitleWatchSeoMeta, getCategoryRoutePrefix } from '../utils/seo';
 import {
   FALLBACK_ORDER,
   fetchAndParseVidriftSubtitle,
@@ -395,8 +396,12 @@ export function WatchPage() {
         cleanParams.delete('source');
         const qs = cleanParams.toString();
         setLoadedForParam(canonicalSlug);
+        const pathMatch = window.location.pathname.match(/^\/(anime|movies|series|dramas)\//i);
+        const routeBase = pathMatch
+          ? `/${getCategoryRoutePrefix(resolved.category)}`
+          : '/watch';
         navigate(
-          `/watch/${encodeURIComponent(canonicalSlug)}${qs ? `?${qs}` : ''}`,
+          `${routeBase}/${encodeURIComponent(canonicalSlug)}${qs ? `?${qs}` : ''}`,
           {
             replace: true,
             state: { item: resolved, titleIdHint: resolved.titleId },
@@ -450,6 +455,16 @@ export function WatchPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // Apply dynamic per-title SEO metadata and Movie / TVSeries Schema.org JSON-LD
+  useEffect(() => {
+    if (!item) return;
+    applyTitleWatchSeoMeta(item, {
+      season,
+      episode,
+      brandName: branding.appName,
+    });
+  }, [item, season, episode, branding.appName]);
 
   // Load episode inventory
   useEffect(() => {
@@ -1474,11 +1489,17 @@ export function WatchPage() {
         </div>
 
         {loadingTitle || accessChecking ? (
-          <div className="rounded-2xl bg-surface border border-subtle p-8 sm:p-12 text-center text-xs sm:text-sm text-secondary">
+          <div
+            data-nosnippet
+            className="rounded-2xl bg-surface border border-subtle p-8 sm:p-12 text-center text-xs sm:text-sm text-secondary"
+          >
             Preparing watch room…
           </div>
         ) : !item ? (
-          <div className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3">
+          <div
+            data-nosnippet
+            className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3"
+          >
             <h2 className="font-display text-lg sm:text-xl font-bold text-primary">No valid title selected</h2>
             <button
               type="button"
@@ -1489,7 +1510,10 @@ export function WatchPage() {
             </button>
           </div>
         ) : categoryBlocked ? (
-          <div className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3">
+          <div
+            data-nosnippet
+            className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3"
+          >
             <h2 className="font-display text-lg sm:text-xl font-bold text-primary">
               {item.category} currently unavailable
             </h2>
@@ -2132,7 +2156,7 @@ export function WatchPage() {
                       className="flex-1 overflow-y-auto p-2"
                     >
                       {filteredEpisodesInSeason.length === 0 ? (
-                        <p className="text-xs text-muted p-3 text-center">
+                        <p data-nosnippet className="text-xs text-muted p-3 text-center">
                           No matching episodes in Season {season}.
                         </p>
                       ) : episodeViewMode === 'grid' ? (
@@ -2278,7 +2302,7 @@ export function WatchPage() {
                       )}
                     </div>
                   ) : inventoryReady && inventory.length === 0 ? (
-                    <div className="p-4 space-y-3 text-xs text-[#FFA3B4]">
+                    <div data-nosnippet className="p-4 space-y-3 text-xs text-[#FFA3B4]">
                       <p>
                         {inventoryNotice ||
                           'No aired playable episodes are available for this title yet.'}

@@ -8,29 +8,64 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ZeoStream" />
-    <title>ZeoStream — Movies, TV Series, Anime &amp; AI Dramas</title>
-    <meta name="description" content="Discover, track, and stream movies, TV series, anime, and AI dramas with multi-server playback, watch history, custom playlists, and community discussions." />
-    <meta property="og:title" content="ZeoStream — Movies, TV Series, Anime &amp; AI Dramas" />
-    <meta property="og:description" content="Discover, track, and stream movies, TV series, anime, and AI dramas with multi-server playback, watch history, custom playlists, and community discussions." />
+    <title>ZeoStream — Stream Movies, TV, Anime & AI Dramas</title>
+    <meta name="description" content="Watch movies, TV series, anime & AI dramas on ZeoStream. Enjoy multi-server streaming, episode tracking, custom watchlists & live community discussions." />
+    <link rel="canonical" href="https://zeoz.me/" />
+    <meta property="og:title" content="ZeoStream — Stream Movies, TV, Anime & AI Dramas" />
+    <meta property="og:description" content="Watch movies, TV series, anime & AI dramas on ZeoStream. Enjoy multi-server streaming, episode tracking, custom watchlists & live community discussions." />
+    <meta property="og:url" content="https://zeoz.me/" />
+    <meta property="og:image" content="https://zeoz.me/pwa-512x512.png" />
     <meta property="og:site_name" content="ZeoStream" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="ZeoStream — Movies, TV Series, Anime &amp; AI Dramas" />
-    <meta name="twitter:description" content="Discover, track, and stream movies, TV series, anime, and AI dramas with multi-server playback, watch history, custom playlists, and community discussions." />
+    <meta name="twitter:title" content="ZeoStream — Stream Movies, TV, Anime & AI Dramas" />
+    <meta name="twitter:description" content="Watch movies, TV series, anime & AI dramas on ZeoStream. Enjoy multi-server streaming, episode tracking, custom watchlists & live community discussions." />
+    <meta name="twitter:image" content="https://zeoz.me/pwa-512x512.png" />
     <meta name="theme-color" content="#0B0A08" />
-    <script type="application/ld+json">
+    <script type="application/ld+json" id="zeo-base-schema">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "ZeoStream",
-        "applicationCategory": "EntertainmentApplication",
-        "operatingSystem": "All",
-        "description": "Discover, track, and stream movies, TV series, anime, and AI dramas with multi-server playback, watch history, custom playlists, and community discussions.",
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "PHP"
-        }
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://zeoz.me/#website",
+            "name": "ZeoStream",
+            "alternateName": ["zeoz.me", "ZeoStream App"],
+            "url": "https://zeoz.me/",
+            "description": "Watch movies, TV series, anime & AI dramas on ZeoStream. Enjoy multi-server streaming, episode tracking, custom watchlists & live community discussions.",
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": {
+                "@type": "EntryPoint",
+                "urlTemplate": "https://zeoz.me/?q={search_term_string}"
+              },
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "Organization",
+            "@id": "https://zeoz.me/#organization",
+            "name": "ZeoStream",
+            "url": "https://zeoz.me/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://zeoz.me/pwa-512x512.png"
+            }
+          },
+          {
+            "@type": "WebApplication",
+            "name": "ZeoStream",
+            "url": "https://zeoz.me/",
+            "applicationCategory": "EntertainmentApplication",
+            "operatingSystem": "All",
+            "description": "Watch movies, TV series, anime & AI dramas on ZeoStream. Enjoy multi-server streaming, episode tracking, custom watchlists & live community discussions.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          }
+        ]
       }
     </script>
     <link rel="icon" type="image/svg+xml" href="/zeo-emblem.svg" />

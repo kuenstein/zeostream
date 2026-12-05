@@ -5,8 +5,56 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "/api/seo/sitemap"
+    },
+    {
       "source": "/embed/v/:token",
       "destination": "/api/player/frame?t=:token"
+    },
+    {
+      "source": "/:page(about|privacy|terms|dmca)",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(Googlebot|Google-InspectionTool|bingbot|Slurp|DuckDuckBot|facebookexternalhit|Twitterbot|Discordbot|Slackbot|WhatsApp|LinkedInBot|Applebot).*"
+        }
+      ],
+      "destination": "/api/seo/render?path=/:page"
+    },
+    {
+      "source": "/collections",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(Googlebot|Google-InspectionTool|bingbot|Slurp|DuckDuckBot|facebookexternalhit|Twitterbot|Discordbot|Slackbot|WhatsApp|LinkedInBot|Applebot).*"
+        }
+      ],
+      "destination": "/api/seo/render?path=/collections"
+    },
+    {
+      "source": "/collections/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(Googlebot|Google-InspectionTool|bingbot|Slurp|DuckDuckBot|facebookexternalhit|Twitterbot|Discordbot|Slackbot|WhatsApp|LinkedInBot|Applebot).*"
+        }
+      ],
+      "destination": "/api/seo/render?path=/collections/:slug"
+    },
+    {
+      "source": "/:kind(watch|anime|movies|series|dramas)/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(Googlebot|Google-InspectionTool|bingbot|Slurp|DuckDuckBot|facebookexternalhit|Twitterbot|Discordbot|Slackbot|WhatsApp|LinkedInBot|Applebot).*"
+        }
+      ],
+      "destination": "/api/seo/render?path=/:kind/:slug"
     },
     {
       "source": "/((?!api/|assets/).*)",

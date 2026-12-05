@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ChevronLeft,
   ChevronRight,
   Info,
+  Layers,
   Pause,
   Play,
   RefreshCw,
@@ -52,6 +53,8 @@ import {
   isDramaUnplayable,
 } from '../services/dramas';
 import { CatalogCategory, CatalogItem, DramaRegion } from '../types/anime';
+import { CURATED_COLLECTIONS } from '../data/collections';
+import { applyHomeSeoMeta } from '../utils/seo';
 import { buildWatchPath } from '../utils/watchSlug';
 
 export function HomePage() {
@@ -102,6 +105,10 @@ export function HomePage() {
       navigate('/my-list', { replace: true });
     }
   }, [listMode, navigate]);
+
+  useEffect(() => {
+    applyHomeSeoMeta(branding.appName, branding.tagline);
+  }, [branding.appName, branding.tagline]);
 
   // Featured 2026-only pools (increased server fetch depth, strictly playable)
   const [featuredAnime2026, setFeaturedAnime2026] = useState<CatalogItem[]>([]);
@@ -1293,7 +1300,10 @@ export function HomePage() {
                   )}
 
                 {category === 'AI Dramas' && dramaConfigured === false && (
-                  <div className="rounded-xl bg-surface border border-strong px-4 py-3 text-xs text-secondary">
+                  <div
+                    data-nosnippet
+                    className="rounded-xl bg-surface border border-strong px-4 py-3 text-xs text-secondary"
+                  >
                     AI Dramas are temporarily unavailable.
                   </div>
                 )}
@@ -1301,7 +1311,10 @@ export function HomePage() {
             )}
 
             {categoryBlocked && !q && !listMode && !historyOnly ? (
-              <div className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3">
+              <div
+                data-nosnippet
+                className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3"
+              >
                 <p className="font-display text-base sm:text-lg font-semibold text-primary">
                   {category} currently unavailable
                 </p>
@@ -1317,7 +1330,10 @@ export function HomePage() {
                 </button>
               </div>
             ) : (searchBusy && exploreItems.length === 0) || (browseBusy && exploreItems.length === 0) ? (
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3.5">
+              <div
+                data-nosnippet
+                className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3.5"
+              >
                 {Array.from({ length: 12 }).map((_, idx) => (
                   <div
                     key={idx}
@@ -1326,7 +1342,10 @@ export function HomePage() {
                 ))}
               </div>
             ) : exploreItems.length === 0 ? (
-              <div className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3">
+              <div
+                data-nosnippet
+                className="rounded-2xl bg-surface border border-subtle p-6 sm:p-10 text-center space-y-3"
+              >
                 <p className="font-display text-base sm:text-lg font-semibold text-primary">
                   {listMode
                     ? 'Your My List is empty'
@@ -1785,7 +1804,10 @@ export function HomePage() {
                       Browse all
                     </button>
                   </div>
-                  <div className="rounded-2xl bg-surface border border-subtle p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+                  <div
+                    data-nosnippet
+                    className="rounded-2xl bg-surface border border-subtle p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4"
+                  >
                     <p className="text-xs sm:text-sm text-secondary">
                       {dramasError || 'AI Dramas are temporarily unavailable.'}
                     </p>
@@ -1803,7 +1825,10 @@ export function HomePage() {
             )}
 
             {enabledCategories.length === 0 && (
-              <div className="rounded-2xl bg-surface border border-subtle p-10 text-center space-y-2">
+              <div
+                data-nosnippet
+                className="rounded-2xl bg-surface border border-subtle p-10 text-center space-y-2"
+              >
                 <p className="font-display text-lg font-bold text-primary">
                   Catalog categories are currently turned off
                 </p>
@@ -1811,6 +1836,34 @@ export function HomePage() {
                   The app owner has temporarily disabled all catalog categories. Please check back later.
                 </p>
               </div>
+            )}
+
+            {enabledCategories.length > 0 && (
+              <section className="pt-2 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-accent">
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Explore Curated Lineups</span>
+                  </div>
+                  <Link
+                    to="/collections"
+                    className="text-xs font-semibold text-secondary hover:text-accent transition-colors"
+                  >
+                    View all collections
+                  </Link>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {CURATED_COLLECTIONS.filter((c) => isCategoryEnabled(c.category)).map((col) => (
+                    <Link
+                      key={col.slug}
+                      to={`/collections/${col.slug}`}
+                      className="min-h-[34px] px-3.5 rounded-xl bg-surface border border-subtle hover:border-accent/60 text-xs font-semibold text-secondary hover:text-primary inline-flex items-center transition-colors"
+                    >
+                      {col.title}
+                    </Link>
+                  ))}
+                </div>
+              </section>
             )}
           </>
         )}
@@ -1978,7 +2031,7 @@ const HeroSpotlight = memo(function HeroSpotlight({
           </div>
         </>
       ) : (
-        <div className="p-6 sm:p-8 text-center space-y-3">
+        <div data-nosnippet className="p-6 sm:p-8 text-center space-y-3">
           <p className="text-xs sm:text-sm text-secondary">
             {featuredBusy
               ? 'Loading 2026 featured anime, movies, and TV series…'
@@ -2105,7 +2158,10 @@ const Featured2026Section = memo(function Featured2026Section({
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl bg-surface border border-subtle p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+        <div
+          data-nosnippet
+          className="rounded-2xl bg-surface border border-subtle p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4"
+        >
           <p className="text-xs sm:text-sm text-secondary">
             {emptyMessage || 'Could not load 2026 titles right now.'}
           </p>
