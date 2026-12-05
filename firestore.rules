@@ -931,6 +931,113 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPromoConfig(data, configId) {
+      return data.keys().hasAll([
+          'configId', 'enabled', 'emergencyStop', 'categories',
+          'intervalMinutes', 'cooldownDays', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'configId', 'enabled', 'emergencyStop', 'categories',
+          'intervalMinutes', 'cooldownDays', 'updatedBy', 'updatedAt'
+        ])
+        && isValidId(data.configId) && data.configId == configId && configId == 'promo'
+        && data.enabled is bool
+        && data.emergencyStop is bool
+        && data.categories is list
+        && data.categories.size() >= 1
+        && data.categories.size() <= 3
+        && data.categories.hasOnly(['Anime', 'TV Series', 'Movies'])
+        && data.intervalMinutes is int && data.intervalMinutes >= 5 && data.intervalMinutes <= 1440
+        && data.cooldownDays is int && data.cooldownDays >= 1 && data.cooldownDays <= 365
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoCatalogEntry(data, titleId) {
+      return data.keys().hasAll([
+          'titleId', 'title', 'category', 'releaseYear', 'originalPosterUrl',
+          'zeoUrl', 'sourceAttribution', 'promotionalPermissionStatus',
+          'approved', 'blocked', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'titleId', 'title', 'category', 'releaseYear', 'originalPosterUrl',
+          'zeoUrl', 'sourceAttribution', 'promotionalPermissionStatus',
+          'approved', 'blocked', 'updatedBy', 'updatedAt'
+        ])
+        && isValidId(data.titleId) && data.titleId == titleId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
+        && data.category is string && data.category in ['Anime', 'Movies', 'TV Series']
+        && data.releaseYear is string && data.releaseYear.size() <= 16
+        && data.originalPosterUrl is string && data.originalPosterUrl.size() <= 1000
+        && data.zeoUrl is string && data.zeoUrl.size() <= 500
+        && data.sourceAttribution is string && data.sourceAttribution.size() <= 300
+        && data.promotionalPermissionStatus is string && data.promotionalPermissionStatus in ['verified_tmdb_promo', 'verified_anilist_promo', 'verified_metahub_promo', 'owner_approved', 'blocked']
+        && data.approved is bool
+        && data.blocked is bool
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoPublishHistory(data, historyId) {
+      return data.keys().hasAll([
+          'historyId', 'titleId', 'title', 'category', 'releaseYear',
+          'reservationId', 'facebookPostId', 'destinationUrl',
+          'sourceAttribution', 'publishedAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'historyId', 'titleId', 'title', 'category', 'releaseYear',
+          'reservationId', 'facebookPostId', 'destinationUrl',
+          'sourceAttribution', 'publishedAtMs', 'createdAt'
+        ])
+        && isValidId(data.historyId) && data.historyId == historyId
+        && isValidId(data.titleId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
+        && data.category is string && data.category in ['Anime', 'Movies', 'TV Series']
+        && data.releaseYear is string && data.releaseYear.size() <= 16
+        && data.reservationId is string && data.reservationId.size() >= 1 && data.reservationId.size() <= 128
+        && data.facebookPostId is string && data.facebookPostId.size() >= 1 && data.facebookPostId.size() <= 128
+        && data.destinationUrl is string && data.destinationUrl.size() <= 500
+        && data.sourceAttribution is string && data.sourceAttribution.size() <= 300
+        && data.publishedAtMs is number && data.publishedAtMs > 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPromoReservation(data, titleId) {
+      return data.keys().hasAll([
+          'titleId', 'reservationId', 'idempotencyKey', 'category',
+          'title', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'titleId', 'reservationId', 'idempotencyKey', 'category',
+          'title', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.titleId) && data.titleId == titleId
+        && data.reservationId is string && data.reservationId.size() >= 1 && data.reservationId.size() <= 128
+        && data.idempotencyKey is string && data.idempotencyKey.size() <= 128
+        && data.category is string && data.category in ['Anime', 'Movies', 'TV Series']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
+        && data.status is string && data.status in ['reserved', 'completed', 'failed']
+        && data.expiresAtMs is number && data.expiresAtMs > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoExecutionLog(data, logId) {
+      return data.keys().hasAll([
+          'logId', 'action', 'level', 'titleId', 'reservationId', 'message', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'logId', 'action', 'level', 'titleId', 'reservationId', 'message', 'createdAt'
+        ])
+        && isValidId(data.logId) && data.logId == logId
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 64
+        && data.level is string && data.level in ['info', 'warn', 'error']
+        && data.titleId is string && data.titleId.size() <= 128
+        && data.reservationId is string && data.reservationId.size() <= 128
+        && data.message is string && data.message.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
     function isSafeAdTargetUrl(url) {
       return url is string && url.size() <= 2000 && (
         url == '' ||
@@ -1704,7 +1811,10 @@ service cloud.firestore {
     }
 
     match /appConfig/{configId} {
-      allow get: if isValidId(configId) && configId in ['branding', 'baseline', 'categories', 'banner', 'seasonal'];
+      allow get: if isValidId(configId) && (
+        configId in ['branding', 'baseline', 'categories', 'banner', 'seasonal'] ||
+        (configId == 'promo' && isSuperAdmin())
+      );
       allow list: if false;
       allow create: if isValidId(configId) && (
         (configId == 'categories'
@@ -1718,6 +1828,10 @@ service cloud.firestore {
         (configId == 'seasonal'
           && isSuperAdmin()
           && isValidSeasonalConfig(incoming(), configId)
+          && incoming().updatedAt == request.time) ||
+        (configId == 'promo'
+          && isSuperAdmin()
+          && isValidPromoConfig(incoming(), configId)
           && incoming().updatedAt == request.time) ||
         (configId in ['branding', 'baseline']
           && isSuperAdmin()
@@ -1738,6 +1852,11 @@ service cloud.firestore {
         (configId == 'seasonal'
           && isSuperAdmin()
           && isValidSeasonalConfig(incoming(), configId)
+          && incoming().configId == existing().configId
+          && incoming().updatedAt == request.time) ||
+        (configId == 'promo'
+          && isSuperAdmin()
+          && isValidPromoConfig(incoming(), configId)
           && incoming().configId == existing().configId
           && incoming().updatedAt == request.time) ||
         (configId in ['branding', 'baseline']
@@ -2378,6 +2497,60 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isVerified() && (
         request.auth.uid == userId || isSuperAdmin()
       );
+    }
+
+    match /promoCatalog/{titleId} {
+      allow get: if isValidId(titleId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(titleId)
+        && isSuperAdmin()
+        && isValidPromoCatalogEntry(incoming(), titleId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(titleId)
+        && isSuperAdmin()
+        && isValidPromoCatalogEntry(incoming(), titleId)
+        && incoming().titleId == existing().titleId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(titleId) && isSuperAdmin();
+    }
+
+    match /promoHistory/{historyId} {
+      allow get: if isValidId(historyId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(historyId)
+        && isSuperAdmin()
+        && isValidPromoPublishHistory(incoming(), historyId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /promoReservations/{titleId} {
+      allow get: if isValidId(titleId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(titleId)
+        && isSuperAdmin()
+        && isValidPromoReservation(incoming(), titleId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(titleId)
+        && isSuperAdmin()
+        && isValidPromoReservation(incoming(), titleId)
+        && incoming().titleId == existing().titleId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(titleId) && isSuperAdmin();
+    }
+
+    match /promoLogs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(logId)
+        && isSuperAdmin()
+        && isValidPromoExecutionLog(incoming(), logId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

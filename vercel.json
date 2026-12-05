@@ -3,6 +3,11 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "functions": {
+    "api/promo/[action].ts": {
+      "includeFiles": "public/assets/aistudio/74e13fa1-d548-4c7a-b730-532b55d04935_aae926a6.png"
+    }
+  },
   "rewrites": [
     {
       "source": "/sitemap.xml",

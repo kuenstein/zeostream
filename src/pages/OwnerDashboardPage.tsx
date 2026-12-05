@@ -17,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   ShieldAlert,
   SlidersHorizontal,
   Snowflake,
@@ -53,6 +54,7 @@ import {
   ReviewAdultRequestModal,
   WelcomeBannerModal,
 } from '../components/owner/OwnerDashboardModals';
+import { PromoAutomationPanel } from '../components/owner/PromoAutomationPanel';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -98,7 +100,7 @@ import {
   WelcomeBannerTone,
 } from '../types/anime';
 
-type OwnerSectionId = 'overview' | 'users' | 'adult' | 'economy';
+type OwnerSectionId = 'overview' | 'users' | 'adult' | 'economy' | 'promo';
 type EconomySubTab = 'orders' | 'cashouts' | 'activity' | 'ledger';
 
 function toMillis(val: unknown): number {
@@ -1155,6 +1157,11 @@ export function OwnerDashboardPage() {
       label: 'Economy & Orders',
       icon: Coins,
       count: stats.pendingPackagesCount + stats.pendingCashoutsCount,
+    },
+    {
+      id: 'promo',
+      label: 'Social Auto-Post',
+      icon: Share2,
     },
   ];
 
@@ -2498,6 +2505,11 @@ export function OwnerDashboardPage() {
                       </div>
                     )}
                   </section>
+                )}
+
+                {/* TAB 5: FACEBOOK / ZAPIER MARKETING AUTOMATION */}
+                {activeSection === 'promo' && (
+                  <PromoAutomationPanel onFeedback={setFeedback} />
                 )}
               </div>
             </div>

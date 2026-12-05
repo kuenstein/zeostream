@@ -9,6 +9,7 @@ import { handleAdsApiRequest } from './api/_adsCore.ts';
 import { handleDramasApiRequest } from './api/_dramasCore.ts';
 import { handleKaraokeApiRequest } from './api/_karaokeCore.ts';
 import { handlePlayerApiRequest } from './api/_playerCore.ts';
+import { handlePromoApiRequest } from './api/_promoCore.ts';
 import { handleRegionalApiRequest } from './api/_regionalCore.ts';
 import {
   handleSeoRenderRequest,
@@ -63,6 +64,10 @@ async function startServer(): Promise<void> {
 
   app.use('/api/player', (req: Request, res: Response) => {
     void handlePlayerApiRequest(req, res);
+  });
+
+  app.use('/api/promo', (req: Request, res: Response) => {
+    void handlePromoApiRequest(req, res);
   });
 
   app.get('/embed/v/:token', (req: Request, res: Response) => {

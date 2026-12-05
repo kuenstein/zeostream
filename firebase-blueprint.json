@@ -710,6 +710,93 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["configId", "christmasEnabled", "snowfallEnabled", "countdownEnabled", "updatedBy", "updatedAt"]
+    },
+    "PromoAutomationConfig": {
+      "title": "PromoAutomationConfig",
+      "description": "Owner-only Facebook marketing automation settings controlling Zapier promotional publishing (Anime, TV Series, Movies only).",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "enum": ["promo"] },
+        "enabled": { "type": "boolean" },
+        "emergencyStop": { "type": "boolean" },
+        "categories": { "type": "array", "maxItems": 3 },
+        "intervalMinutes": { "type": "number" },
+        "cooldownDays": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "enabled", "emergencyStop", "categories", "intervalMinutes", "cooldownDays", "updatedBy", "updatedAt"]
+    },
+    "PromoCatalogEntry": {
+      "title": "PromoCatalogEntry",
+      "description": "Owner-approved or blocked promotional catalog override for Anime, TV Series, or Movies.",
+      "type": "object",
+      "properties": {
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series"] },
+        "releaseYear": { "type": "string", "maxLength": 16 },
+        "originalPosterUrl": { "type": "string", "maxLength": 1000 },
+        "zeoUrl": { "type": "string", "maxLength": 500 },
+        "sourceAttribution": { "type": "string", "maxLength": 300 },
+        "promotionalPermissionStatus": { "type": "string", "enum": ["verified_tmdb_promo", "verified_anilist_promo", "verified_metahub_promo", "owner_approved", "blocked"] },
+        "approved": { "type": "boolean" },
+        "blocked": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleId", "title", "category", "releaseYear", "originalPosterUrl", "zeoUrl", "sourceAttribution", "promotionalPermissionStatus", "approved", "blocked", "updatedBy", "updatedAt"]
+    },
+    "PromoPublishHistory": {
+      "title": "PromoPublishHistory",
+      "description": "Recorded promotional Facebook publications including reservation ID, Facebook post ID, and destination URL.",
+      "type": "object",
+      "properties": {
+        "historyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series"] },
+        "releaseYear": { "type": "string", "maxLength": 16 },
+        "reservationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "facebookPostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "destinationUrl": { "type": "string", "maxLength": 500 },
+        "sourceAttribution": { "type": "string", "maxLength": 300 },
+        "publishedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["historyId", "titleId", "title", "category", "releaseYear", "reservationId", "facebookPostId", "destinationUrl", "sourceAttribution", "publishedAtMs", "createdAt"]
+    },
+    "PromoReservation": {
+      "title": "PromoReservation",
+      "description": "Active or finalized promotional title reservation lock preventing duplicate selection across concurrent runs.",
+      "type": "object",
+      "properties": {
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reservationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["Anime", "Movies", "TV Series"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "status": { "type": "string", "enum": ["reserved", "completed", "failed"] },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleId", "reservationId", "idempotencyKey", "category", "title", "status", "expiresAtMs", "createdAt", "updatedAt"]
+    },
+    "PromoExecutionLog": {
+      "title": "PromoExecutionLog",
+      "description": "Promotional automation audit and failure logs for owner troubleshooting.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "level": { "type": "string", "enum": ["info", "warn", "error"] },
+        "titleId": { "type": "string", "maxLength": 128 },
+        "reservationId": { "type": "string", "maxLength": 128 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "action", "level", "titleId", "reservationId", "message", "createdAt"]
     }
   },
   "firestore": {
@@ -856,6 +943,26 @@
     "/adultAccessRequests/{userId}": {
       "schema": { "$ref": "#/entities/AdultAccessRequest" },
       "description": "User-submitted requests for per-account 18+ access reviewed and granted strictly by the App Admin."
+    },
+    "/appConfig/promo": {
+      "schema": { "$ref": "#/entities/PromoAutomationConfig" },
+      "description": "Owner-only Facebook marketing automation settings."
+    },
+    "/promoCatalog/{titleId}": {
+      "schema": { "$ref": "#/entities/PromoCatalogEntry" },
+      "description": "Owner-managed approved/blocked promotional catalog entries."
+    },
+    "/promoHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/PromoPublishHistory" },
+      "description": "Owner-only history of published Facebook promotional posts."
+    },
+    "/promoReservations/{titleId}": {
+      "schema": { "$ref": "#/entities/PromoReservation" },
+      "description": "Owner-only active promotional reservation locks."
+    },
+    "/promoLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PromoExecutionLog" },
+      "description": "Owner-only promotional execution and failure logs."
     }
   }
 }
