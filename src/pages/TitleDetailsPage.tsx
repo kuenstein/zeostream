@@ -8,9 +8,13 @@ export function TitleDetailsPage() {
     return <Navigate to="/" replace />;
   }
 
+  const cleanParams = new URLSearchParams(location.search);
+  cleanParams.delete('source');
+  const cleanSearch = cleanParams.toString();
+
   return (
     <Navigate
-      to={`/watch/${encodeURIComponent(id)}${location.search}`}
+      to={`/watch/${encodeURIComponent(id)}${cleanSearch ? `?${cleanSearch}` : ''}`}
       state={location.state}
       replace
     />

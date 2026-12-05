@@ -401,6 +401,14 @@ export function WatchPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, item, playbackLocked]);
 
+  // Strip any legacy ?source=... param from the address bar immediately while preserving playback
+  useEffect(() => {
+    if (!searchParams.has('source')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('source');
+    setSearchParams(next, { replace: true, state: location.state });
+  }, [searchParams, setSearchParams, location.state]);
+
   // Sync query params & watch history
   useEffect(() => {
     if (playbackLocked || !item || item.titleId !== id) return;
@@ -411,13 +419,13 @@ export function WatchPage() {
       next.set('season', String(season));
       next.set('episode', String(episode));
     }
-    next.set('source', activeServer);
+    next.delete('source');
     if (next.toString() !== searchParams.toString()) {
       setSearchParams(next, { replace: true, state: location.state });
     }
     void recordWatchHistory(item, season, episode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, item?.titleId, season, episode, activeServer, user?.uid, playbackLocked]);
+  }, [id, item?.titleId, season, episode, user?.uid, playbackLocked]);
 
   const nextUntriedServer = useCallback(
     (targetItem: CatalogItem, targetSeason: number): ServerKey | null => {
