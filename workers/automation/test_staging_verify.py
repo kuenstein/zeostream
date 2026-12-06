@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -41,6 +42,76 @@ class FakeClient:
 
 
 class StagingVerificationTests(unittest.TestCase):
+    def test_backup_mode_requires_fixed_run_id_and_original_environment_guards(self):
+        valid = {"RAILWAY_ENVIRONMENT_ID": verify.STAGING_ENVIRONMENT,
+                 "AUTOMATION_STAGING_VERIFY_MODE": "backup-preflight",
+                 "AUTOMATION_STAGING_VERIFY_RUN_ID": verify.BACKUP_RUN_ID,
+                 "AUTOMATION_STAGING_VERIFY_JOB_ID": verify.TEST_JOB}
+        self.assertEqual(verify.enabled_config(valid), ("backup-preflight", verify.BACKUP_RUN_ID))
+        for name, value in (("RAILWAY_ENVIRONMENT_ID", "production"),
+                            ("AUTOMATION_STAGING_VERIFY_JOB_ID", "another-job"),
+                            ("AUTOMATION_STAGING_VERIFY_RUN_ID", "different-run")):
+            with self.subTest(name=name):
+                self.assertIsNone(verify.enabled_config({**valid, name: value}))
+
+    def test_backup_main_never_constructs_worker_client_and_runs_only_once(self):
+        environ = {"RAILWAY_ENVIRONMENT_ID": verify.STAGING_ENVIRONMENT,
+                   "AUTOMATION_STAGING_VERIFY_MODE": "backup-preflight",
+                   "AUTOMATION_STAGING_VERIFY_RUN_ID": verify.BACKUP_RUN_ID,
+                   "AUTOMATION_STAGING_VERIFY_JOB_ID": verify.TEST_JOB}
+        result = {"verification": "backup_preflight_passed", "source_role": "backup",
+                  "source_format": "hls", "publish_allowed": False, "publishing_attempted": False}
+        with tempfile.TemporaryDirectory() as name, patch.dict(os.environ, environ, clear=True), patch.object(
+                verify, "VERIFICATION_DIRECTORY", pathlib.Path(name)), patch.object(
+                verify, "WorkerClient", side_effect=AssertionError("No worker client")) as client, patch.object(
+                verify, "execute", side_effect=AssertionError("No worker job access")) as old_execute, patch.object(
+                verify.backup_verify, "execute", return_value=result) as backup_execute, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(verify.main(), 0)
+            report = json.loads((pathlib.Path(name) / (verify.BACKUP_RUN_ID + ".json")).read_text())
+            self.assertEqual(report["status"], "passed")
+            self.assertEqual(report["verification"], "backup_preflight_passed")
+            self.assertIs(report["publish_allowed"], False)
+            self.assertEqual(verify.main(), 0)
+            backup_execute.assert_called_once_with()
+            client.assert_not_called()
+            old_execute.assert_not_called()
+
+    def test_backup_failure_is_recorded_safely_and_cannot_run_again(self):
+        environ = {"RAILWAY_ENVIRONMENT_ID": verify.STAGING_ENVIRONMENT,
+                   "AUTOMATION_STAGING_VERIFY_MODE": "backup-preflight",
+                   "AUTOMATION_STAGING_VERIFY_RUN_ID": verify.BACKUP_RUN_ID,
+                   "AUTOMATION_STAGING_VERIFY_JOB_ID": verify.TEST_JOB}
+        secret = "secret-DO-NOT-LOG"
+        error = verify.backup_verify.BackupVerificationError("backup_media_failed", {
+            "http_status": 503, "error_code": "http_503", "media_url": secret,
+        })
+        logs = io.StringIO()
+        with tempfile.TemporaryDirectory() as name, patch.dict(os.environ, environ, clear=True), patch.object(
+                verify, "VERIFICATION_DIRECTORY", pathlib.Path(name)), patch.object(
+                verify, "WorkerClient") as client, patch.object(
+                verify.backup_verify, "execute", side_effect=error) as backup_execute, contextlib.redirect_stdout(logs):
+            self.assertEqual(verify.main(), 1)
+            report = json.loads((pathlib.Path(name) / (verify.BACKUP_RUN_ID + ".json")).read_text())
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["verification_error"], "backup_media_failed")
+            self.assertEqual(verify.main(), 0)
+            self.assertNotIn(secret, json.dumps(report) + logs.getvalue())
+            backup_execute.assert_called_once_with()
+            client.assert_not_called()
+
+    def test_backup_mode_cannot_fall_through_into_old_export_execution(self):
+        with patch.object(verify, "wait_ready") as wait_ready, self.assertRaises(verify.VerificationError) as caught:
+            verify.execute(None, "backup-preflight", None, verify.BACKUP_RUN_ID)
+        self.assertEqual(caught.exception.code, "invalid_mode")
+        wait_ready.assert_not_called()
+
+    def test_existing_worker_client_still_rejects_published_test_job(self):
+        client = verify.WorkerClient("x" * 32)
+        with patch.object(client, "request", return_value=(200, job("published"))), self.assertRaises(
+                verify.VerificationError) as caught:
+            client.job()
+        self.assertEqual(caught.exception.code, "worker_response_invalid")
+
     def test_all_explicit_guards_are_required(self):
         valid = {"RAILWAY_ENVIRONMENT_ID": verify.STAGING_ENVIRONMENT,
                  "AUTOMATION_STAGING_VERIFY_MODE": "preflight",

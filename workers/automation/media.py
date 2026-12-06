@@ -10,9 +10,12 @@ import math
 import os
 import re
 import time
+from http.client import IncompleteRead
+from ssl import SSLError
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from media_sources import SourceConfigError, configurations
 
 
 PROXY_REFERENCE = re.compile(r"/api/dramas/proxy\?t=[A-Za-z0-9_.%~-]+")
@@ -30,11 +33,15 @@ ERROR_CODES = frozenset({
     "unsupported_format", "invalid_media_sample", "manifest_depth", "failed",
     "invalid_source_identifier",
     "incomplete_full_episode", "full_episode_limit",
+    "backup_origin_missing", "backup_origin_invalid", "backup_key_missing", "backup_key_invalid",
+    "partial_cleanup_failed",
+    "source_role_invalid",
 })
 DIAGNOSTIC_ENUMS = {
     "hop": frozenset({"configuration", "source", "media_sample", "manifest", "segment"}),
     "response_kind": frozenset({"json", "html", "text", "binary", "unknown"}),
     "response_source": frozenset({"zeostream_source", "zeostream_proxy", "vercel_protection", "unknown"}),
+    "source_role": frozenset({"primary", "backup"}),
     "app_error": APP_ERRORS,
     "redirect_kind": frozenset({"same_origin", "vercel_domain", "other_origin", "missing_location", "invalid_location"}),
 }
@@ -78,36 +85,23 @@ def valid_header_secret(value, minimum=1):
 
 
 def configuration():
-    origin_raw = os.getenv("ZEOSTREAM_MEDIA_ORIGIN", "")
-    origin = origin_raw.rstrip("/")
-    secret = os.getenv("ZEOSTREAM_MEDIA_SERVICE_KEY", "")
-    bypass = os.getenv("VERCEL_AUTOMATION_BYPASS_SECRET", "")
-    origin_valid = False
     try:
-        parsed = urlsplit(origin)
-        origin_valid = bool(
-            parsed.scheme == "https" and parsed.hostname and
-            not (parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment)
-            and (parsed.port is None or 1 <= parsed.port <= 65535)
-            and all(33 <= ord(c) <= 126 for c in origin_raw)
-        )
-    except ValueError:
-        pass
-    flags = {
-        "origin_configured": bool(origin_raw), "origin_valid": origin_valid,
-        "media_key_configured": bool(secret), "media_key_valid": valid_header_secret(secret, 32),
-        "bypass_configured": bool(bypass), "bypass_valid": not bypass or valid_header_secret(bypass),
-    }
-    for condition, code in (
-        (not origin_raw, "media_origin_missing"),
-        (not origin_valid, "media_origin_invalid"),
-        (not secret, "media_key_missing"),
-        (not flags["media_key_valid"], "media_key_invalid"),
-        (not flags["bypass_valid"], "bypass_invalid"),
-    ):
-        if condition:
-            raise MediaError(code, hop="configuration", diagnostics=flags)
-    return origin, secret, bypass, flags
+        return configurations()[0]
+    except SourceConfigError as exc:
+        raise MediaError(exc.code, hop="configuration", diagnostics=exc.diagnostics) from None
+
+
+def can_retry_with_backup(error):
+    """Transient transport failures only; application denials always win."""
+    if not isinstance(error, MediaError):
+        return False
+    if error.diagnostics.get("app_error") in {
+        "unauthorized", "not_approved", "not_playable", "supported_stream_required",
+        "media_service_not_configured", "invalid_catalog", "method_not_allowed",
+    }:
+        return False
+    return (error.code in ("network", "timeout", "http_429") or
+            bool(re.fullmatch(r"http_5[0-9]{2}", error.code)))
 
 
 def response_kind(headers):
@@ -141,15 +135,16 @@ def http_diagnostics(exc, origin, hop, flags):
         sample = exc.read(4096)
     except Exception:
         pass
-    if diagnostic["response_kind"] == "json":
-        try:
-            body = json.loads(sample)
-            error = body.get("error") if isinstance(body, dict) else None
-            if isinstance(error, str) and error in APP_ERRORS:
-                diagnostic["app_error"] = error
-        except (ValueError, UnicodeError):
-            pass
-    elif diagnostic["response_kind"] == "html" and exc.code in (401, 403):
+    # A known application denial must not become a transient fallback merely
+    # because an intermediary mislabeled its Content-Type.
+    try:
+        body = json.loads(sample)
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, str) and error in APP_ERRORS:
+            diagnostic["app_error"] = error
+    except (ValueError, UnicodeError):
+        pass
+    if diagnostic["response_kind"] == "html" and exc.code in (401, 403):
         low = sample.lower()
         if marker not in ("source-v1", "proxy-v1") and b"vercel" in low and (
             b"authentication required" in low or b"vercel authentication" in low
@@ -244,20 +239,82 @@ def validate_ts(data):
         raise MediaError("unsupported_segment_format", hop="segment")
 
 
-def retrieve(entry, target, duration, preflight=False, *, manifest_info=None):
+def retrieve(entry, target, duration, preflight=False, *, manifest_info=None, source_role=None):
     # The worker's approved server-side catalog may explicitly map a stable job
     # reservation to the canonical upstream identifier. Request bodies never
     # supply this mapping, and the original drama_id is never rewritten.
     source_id = entry.get("source_drama_id", entry.get("drama_id"))
     if not isinstance(source_id, str) or not re.fullmatch(r"zs_[A-Za-z0-9_-]{1,120}", source_id):
         raise MediaError("invalid_source_identifier", hop="source")
-    origin, secret, bypass, flags = configuration()
+    if source_role not in (None, "primary", "backup"):
+        raise MediaError("source_role_invalid", hop="configuration")
+    try:
+        sources = configurations()
+    except SourceConfigError as exc:
+        raise MediaError(exc.code, hop="configuration", diagnostics=exc.diagnostics) from None
+    if source_role is not None:
+        # Internal verification can select one explicitly configured source.
+        # This option is never accepted from a worker HTTP request body.
+        sources = [source for source in sources if source[3].get("source_role") == source_role]
+        if not sources:
+            raise MediaError("backup_origin_missing" if source_role == "backup" else "media_origin_missing",
+                             hop="configuration", diagnostics={"source_role": source_role, "origin_configured": False})
+    # A promoted backup may accidentally remain configured twice. Never repeat
+    # a logical retrieval against the same origin, even under a different role.
+    distinct_sources = []
+    seen_origins = set()
+    for source in sources:
+        if source[0] not in seen_origins:
+            distinct_sources.append(source)
+            seen_origins.add(source[0])
+    sources = distinct_sources[:2]
+    if manifest_info is not None:
+        manifest_info.pop("duration", None)
     full_episode = entry.get("full_episode") is True
-    deadline = time.monotonic() + (45 if preflight else (300 if full_episode else 120))
+    attempt_seconds = 45 if preflight else (300 if full_episode else 120)
+    budget = {"deadline": time.monotonic() + attempt_seconds * len(sources), "bytes": 0}
+    for index, source in enumerate(sources):
+        attempt_info = {} if manifest_info is not None else None
+        try:
+            result = _retrieve_from_source(entry, target, duration, preflight, source_id,
+                                           source, budget, manifest_info=attempt_info)
+        except MediaError as exc:
+            flags = {**source[3], **exc.diagnostics}
+            safe = MediaError(exc.code, hop=flags.get("hop", "source"), diagnostics=flags)
+            if index + 1 < len(sources) and can_retry_with_backup(safe):
+                # The backup owns an independent proxy-signing key. Discard all
+                # primary bytes/manifest metadata before requesting a new source.
+                if target is not None and not preflight:
+                    try:
+                        target.unlink(missing_ok=True)
+                    except OSError:
+                        raise MediaError("partial_cleanup_failed", hop="configuration",
+                                         diagnostics=source[3]) from None
+                continue
+            # Once fallback has started, do not leave its partial file behind.
+            if index and target is not None and not preflight:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    raise MediaError("partial_cleanup_failed", hop="configuration",
+                                     diagnostics=source[3]) from None
+            raise safe from None
+        if manifest_info is not None:
+            manifest_info.update(attempt_info)
+        return result
+    raise MediaError("failed", hop="configuration")
+
+
+def _retrieve_from_source(entry, target, duration, preflight, source_id, source,
+                          budget, *, manifest_info=None):
+    """One complete attempt; no request or signed reference crosses origins."""
+    origin, secret, bypass, flags = source
+    full_episode = entry.get("full_episode") is True
+    deadline = min(budget["deadline"], time.monotonic() + (45 if preflight else (300 if full_episode else 120)))
     total_limit = (24 if preflight else 100) * 1024**2
     total = 0
-    opener = build_opener(NoRedirect())
-    preview_headers = {"x-vercel-protection-bypass": bypass} if bypass else {}
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    preview_headers = {"x-vercel-protection-bypass": bypass} if bypass and flags.get("source_role") != "backup" else {}
 
     def fetch(path, limit, hop, dest=None, *, source=False, sample=False):
         nonlocal total
@@ -289,7 +346,9 @@ def retrieve(entry, target, duration, preflight=False, *, manifest_info=None):
                         break
                     size += len(chunk)
                     total += len(chunk)
-                    if size > limit or total > total_limit or time.monotonic() >= deadline:
+                    budget["bytes"] += len(chunk)
+                    if (size > limit or total > total_limit or time.monotonic() >= deadline or
+                            (preflight and budget["bytes"] > 25 * 1024**2)):
                         raise MediaError("source_limit", hop=hop, diagnostics=flags)
                     if dest is None:
                         data.extend(chunk)
@@ -301,7 +360,7 @@ def retrieve(entry, target, duration, preflight=False, *, manifest_info=None):
             finally:
                 exc.close()
             raise MediaError("http_" + str(exc.code), hop=hop, diagnostics=diagnostic) from None
-        except (TimeoutError, URLError) as exc:
+        except (TimeoutError, URLError, ConnectionError, IncompleteRead, SSLError) as exc:
             timeout = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
             raise MediaError("timeout" if timeout else "network", hop=hop, diagnostics=flags) from None
         if not size:

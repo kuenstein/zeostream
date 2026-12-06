@@ -1,8 +1,9 @@
-"""Opt-in, one-shot verification of the existing staging export test job.
+"""Opt-in, one-shot staging export or backup-source verification.
 
 This process never imports service.py, reads its database, exports credentials,
-creates jobs, or calls a publishing endpoint. It talks to the existing worker
-over loopback and records only allowlisted, non-secret result fields.
+creates jobs, or calls a publishing endpoint. Export checks use loopback;
+backup-preflight uses only the fixed backup source, without a worker client.
+Only allowlisted, non-secret result fields are recorded.
 """
 
 import fcntl
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from media import DIAGNOSTIC_ENUMS, DIAGNOSTIC_FLAGS, ERROR_CODES
+import backup_verify
 
 
 STAGING_ENVIRONMENT = "3302121d-3fdc-4a59-87c7-69daf1e3bc35"
@@ -30,6 +32,8 @@ JOB_STATES = frozenset({"queued", "processing", "completed", "failed", "expired"
 SAFE_STATES = JOB_STATES | {"passed", "recovered"}
 MAX_JSON = 32768
 MAX_CLIP_BYTES = 100 * 1024**2
+BACKUP_RUN_ID = "railway-backup-source-v1"
+VERIFICATION_DIRECTORY = pathlib.Path("/data/verification")
 
 
 class VerificationError(Exception):
@@ -92,7 +96,9 @@ def enabled_config(environ):
     run_id = environ.get("AUTOMATION_STAGING_VERIFY_RUN_ID", "")
     if (environ.get("RAILWAY_ENVIRONMENT_ID") != STAGING_ENVIRONMENT or
             environ.get("AUTOMATION_STAGING_VERIFY_JOB_ID") != TEST_JOB or
-            mode not in ("preflight", "recover-export", "refresh-export") or not RUN_ID.fullmatch(run_id)):
+            mode not in ("preflight", "recover-export", "refresh-export", "backup-preflight") or not RUN_ID.fullmatch(run_id)):
+        return None
+    if mode == "backup-preflight" and run_id != BACKUP_RUN_ID:
         return None
     return mode, run_id
 
@@ -273,6 +279,8 @@ def verify_clip(payload, directory):
 
 
 def execute(client, mode, directory, run_id):
+    if mode not in ("preflight", "recover-export", "refresh-export"):
+        raise VerificationError("invalid_mode")
     job = wait_ready(client)
     emit(run_id, "job", **safe_payload(job))
     status, preflight = client.request("preflight", episode=1, duration=60)
@@ -364,7 +372,7 @@ def main():
     if config is None:
         return 0
     mode, run_id = config
-    directory = pathlib.Path("/data/verification")
+    directory = VERIFICATION_DIRECTORY
     try:
         marker = claim_run(directory, run_id)
     except OSError:
@@ -381,8 +389,15 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise VerificationError("verification_already_running") from None
-            client = WorkerClient(os.environ.get("VIDEO_PROCESSOR_API_KEY", ""))
-            report.update(status="passed", **execute(client, mode, directory, run_id))
+            if mode == "backup-preflight":
+                # TEST_JOB is an environment guard only in this read-only mode.
+                # Do not construct WorkerClient or inspect the published job.
+                report.update(status="passed", **backup_verify.execute())
+            else:
+                client = WorkerClient(os.environ.get("VIDEO_PROCESSOR_API_KEY", ""))
+                report.update(status="passed", **execute(client, mode, directory, run_id))
+    except backup_verify.BackupVerificationError as error:
+        report.update(status="failed", verification_error=error.code, **error.details)
     except VerificationError as error:
         report.update(status="failed", verification_error=error.code, **error.details)
     except Exception:

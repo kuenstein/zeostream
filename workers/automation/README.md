@@ -13,6 +13,8 @@ Deploy only feature/facebook-auto-publisher to Railway staging. Keep one Gunicor
 | VIDEO_PUBLIC_BASE_URL | This worker's public HTTPS origin. |
 | ZEOSTREAM_MEDIA_ORIGIN | The feature branch Vercel Preview HTTPS origin, without path/query. |
 | ZEOSTREAM_MEDIA_SERVICE_KEY | Separate random credential, identical on Railway and Vercel Preview. |
+| ZEOSTREAM_MEDIA_BACKUP_ORIGIN | Optional owned Railway web-app origin: https://zeostream-production.up.railway.app. |
+| ZEOSTREAM_MEDIA_BACKUP_SERVICE_KEY | Separate credential matching ZEOSTREAM_MEDIA_SERVICE_KEY on the backup web app. Required together with the backup origin. |
 | VERCEL_AUTOMATION_BYPASS_SECRET | Configured Protection Bypass for Automation token for protected Preview. |
 | AUTOMATION_APPROVED_CATALOG | Approved catalog JSON, also configured on Vercel Preview. |
 | AUTOMATION_CATALOG_MODE | approved by default; automatic enables authenticated provider catalog discovery on both staging and branch Preview. |
@@ -29,6 +31,16 @@ An optional source_drama_id in the server-managed approved catalog maps an exist
 Vercel environment changes require a fresh Preview deployment; branch-specific values can override general Preview values. Never store credentials in Git. The media bearer credential is sent only to the configured origin's automation-source and automation-catalog APIs. The Vercel bypass header accompanies source, catalog and signed proxy requests to that origin. Redirects are rejected.
 
 The optional Vercel automation gateway stays separately controlled by AUTOMATION_ENABLED=false. Staging verification calls the worker directly and does not require enabling the gateway or a publishing Zap.
+
+## Railway source backup
+
+The separate ZeoStream web service runs the feature branch with `npm run build`, `npm start`, Node 24, `PORT=8080`, and healthcheck `/api/dramas/status`. Set `NODE_ENV=production`, `AUTOMATION_CATALOG_MODE=automatic`, a dedicated `ZEOSTREAM_MEDIA_SERVICE_KEY`, and a separate random `PROXY_SECRET` on that service. Its media-service key is shared only with the worker's `ZEOSTREAM_MEDIA_BACKUP_SERVICE_KEY`; it does not replace the primary key. Configure its secrets before exposing the public domain. The source service has no publisher or job database.
+
+The worker tries Vercel first, then the configured Railway source once after a network error, timeout, HTTP 429, or HTTP 5xx. Authentication/approval errors, redirects, invalid responses, unsupported media, and size/duration limits do not trigger fallback. A known application denial remains a denial even if an intermediary uses a 5xx status. Both origins still use the same upstream drama provider, so a provider outage can affect both.
+
+Catalog and media requests use independent credentials and a fresh opener per origin. The Vercel bypass header never reaches Railway. A media fallback discards partial bytes and primary manifest metadata, resolves the same source ID and episode again, and obtains new proxy references signed by the backup. It cannot combine media from two origins. Retrieval stays bounded to two attempts; full episodes allow at most 300 seconds per origin, and preflight allows 45 seconds per origin with a shared 25 MiB budget.
+
+Both sources feed the existing persistent worker queue. They do not run two schedulers, create a second Zap, change the 30-minute schedule, advance a series without a receipt, or repeat a completed episode. This is a catalog/media-source backup, not a replacement for the worker's persistent volume.
 
 ## Retrieval, rendering, and cleanup
 
@@ -73,7 +85,7 @@ staging_verify.py starts beside the web process but is disabled by default. It u
 
 | Variable | Value |
 | --- | --- |
-| AUTOMATION_STAGING_VERIFY_MODE | preflight, explicitly recover-export, or explicitly refresh-export. |
+| AUTOMATION_STAGING_VERIFY_MODE | preflight, explicitly recover-export, explicitly refresh-export, or backup-preflight. |
 | AUTOMATION_STAGING_VERIFY_RUN_ID | Fresh bounded identifier for the authorized run. |
 | AUTOMATION_STAGING_VERIFY_JOB_ID | Existing test job edeff7bd27151a611bc44fa9314ccf93. |
 
@@ -82,6 +94,8 @@ preflight reads job status and checks media without changing counters. recover-e
 Persistent one-shot records and a per-job lock prevent restarts or overlapping processes from replaying mutations. A changed run ID is an explicit new operation. Only sanitized results reach logs and verification reports. Clear the mode after verification; do not leave an export test armed for later deployments.
 
 Verification failure is recorded in the structured report; the background verifier does not stop the API server. Assess the report status separately from Railway deployment health.
+
+`backup-preflight` is a separate read-only path, scoped to the existing staging environment and test-job identifier, with fixed run ID `railway-backup-source-v1`. It runs before constructing the legacy worker client: it does not read/mutate job rows, export a video, recover a job, or publish. It checks that the backup's anonymous catalog/source requests return 401 with application markers, then authenticates directly from Railway to the backup catalog and validates the known series plus an actual media sample. Full HLS preflight validates the complete manifest and one transport-stream segment. It explicitly selects only the backup; a working Vercel source cannot mask a failed backup. The report's `publishing_attempted=false` and `publish_allowed=false` describe the verifier itself, independently of the already-authorized recurring scheduler. Disable the verification mode after inspecting its one-shot report.
 
 `refresh-export` handles a verified clip that expired before its first authorized upload. After preflight it can request one regeneration of the same expired job, then validates the new MP4 and public download. The separate `refreshes` counter never resets retry or recovery history. Failed refreshes do not receive another allowance. The first Facebook handoff requires the successful `facebook-export-refresh-v1` verification report; keep the handoff unset until that report exists, and disable the verifier before preparing it.
 

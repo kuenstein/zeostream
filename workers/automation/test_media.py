@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
-from urllib.error import HTTPError
+from http.client import IncompleteRead
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
 import media
@@ -47,6 +48,8 @@ class FixtureOpener:
         result = self.responses[route]
         if isinstance(result, Exception):
             raise result
+        if hasattr(result, "read"):
+            return result
         return Response(result)
 
 
@@ -65,6 +68,8 @@ class MediaRetrievalTests(unittest.TestCase):
             "ZEOSTREAM_MEDIA_ORIGIN": ORIGIN,
             "ZEOSTREAM_MEDIA_SERVICE_KEY": KEY,
             "VERCEL_AUTOMATION_BYPASS_SECRET": BYPASS,
+            "ZEOSTREAM_MEDIA_BACKUP_ORIGIN": "",
+            "ZEOSTREAM_MEDIA_BACKUP_SERVICE_KEY": "",
         })
         self.environment.start()
         self.addCleanup(self.environment.stop)
@@ -282,6 +287,213 @@ class MediaRetrievalTests(unittest.TestCase):
                 render(source, directory / "incomplete.mp4", None, 720, expected_duration=65.0)
             self.assertFalse((directory / "incomplete.mp4").exists())
             self.assertFalse(any(path.is_dir() for path in directory.iterdir()))
+
+
+class MediaFallbackTests(unittest.TestCase):
+    BACKUP = "https://backup.example.test"
+    BACKUP_KEY = "synthetic-isolated-backup-key-" + "b" * 32
+    BACKUP_MASTER = "/api/dramas/proxy?t=backup-master"
+    BACKUP_PLAYLIST = "/api/dramas/proxy?t=backup-playlist"
+    BACKUP_SEGMENT = "/api/dramas/proxy?t=backup-segment"
+
+    def setUp(self):
+        common = {"origin_configured": True, "origin_valid": True,
+                  "media_key_configured": True, "media_key_valid": True,
+                  "bypass_valid": True}
+        self.sources = [
+            (ORIGIN, KEY, BYPASS, {**common, "source_role": "primary", "bypass_configured": True}),
+            (self.BACKUP, self.BACKUP_KEY, "", {**common, "source_role": "backup", "bypass_configured": False}),
+        ]
+        self.configuration = mock.patch.object(media, "configurations", return_value=self.sources)
+        self.configuration.start()
+        self.addCleanup(self.configuration.stop)
+
+    def backup_hls(self, segment=TS_SAMPLE):
+        return {
+            "source": json.dumps({"proxy_path": self.BACKUP_MASTER, "format": "hls"}).encode(),
+            self.BACKUP_MASTER: f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\n{self.BACKUP_PLAYLIST}\n".encode(),
+            self.BACKUP_PLAYLIST: f"#EXTM3U\n#EXTINF:2,\n{self.BACKUP_SEGMENT}\n#EXT-X-ENDLIST\n".encode(),
+            self.BACKUP_SEGMENT: segment,
+        }
+
+    def http_error(self, status, *, body=None, headers=None, origin=ORIGIN):
+        return HTTPError(origin + "/private-signed-path?token=private", status,
+                         "private-error-reason", headers or {"Content-Type": "application/json"},
+                         io.BytesIO(json.dumps(body or {}).encode()))
+
+    def test_transient_primary_source_failures_try_backup_once_with_isolated_credentials(self):
+        errors = [URLError("private network error " + KEY), TimeoutError("private timeout"),
+                  ConnectionResetError("private reset"), IncompleteRead(b"partial-private", 100)]
+        errors.extend(self.http_error(status) for status in (429, 500, 502, 503, 504))
+        for error in errors:
+            with self.subTest(error_type=type(error).__name__, status=getattr(error, "code", None)):
+                primary, backup = FixtureOpener({"source": error}), FixtureOpener(self.backup_hls())
+                with mock.patch.object(media, "build_opener", side_effect=[primary, backup]) as factory:
+                    self.assertEqual(media.retrieve(ENTRY, None, 60, preflight=True), "hls")
+                self.assertEqual(factory.call_count, 2)
+                self.assertEqual(len(primary.requests), 1)
+                self.assertEqual(len(backup.requests), 4)
+                for index, request in enumerate(backup.requests):
+                    headers = {key.lower(): value for key, value in request.header_items()}
+                    self.assertEqual(urlsplit(request.full_url).netloc, "backup.example.test")
+                    self.assertNotIn("x-vercel-protection-bypass", headers)
+                    self.assertNotIn(KEY, json.dumps(headers))
+                    if index == 0:
+                        self.assertEqual(headers["authorization"], "Bearer " + self.BACKUP_KEY)
+                        self.assertEqual(parse_qs(urlsplit(request.full_url).query), {"id": [ENTRY["drama_id"]], "ep": ["1"]})
+                    else:
+                        self.assertNotIn("authorization", headers)
+                        self.assertIn("backup-", request.full_url)
+                # Proxy environment variables cannot route either credential.
+                for call in factory.call_args_list:
+                    self.assertTrue(any(isinstance(handler, media.ProxyHandler) and handler.proxies == {} for handler in call.args))
+
+    def test_primary_denials_redirects_and_application_denials_never_fall_back(self):
+        cases = [(status, {}, {"Content-Type": "application/json"}) for status in (301, 302, 307, 400, 401, 403, 404, 422)]
+        cases.extend((503, {"error": error}, {"Content-Type": "text/plain"}) for error in (
+            "unauthorized", "not_approved", "not_playable", "supported_stream_required",
+            "media_service_not_configured", "invalid_catalog",
+        ))
+        for status, body, headers in cases:
+            with self.subTest(status=status, app_error=body.get("error")):
+                primary = FixtureOpener({"source": self.http_error(status, body=body, headers=headers)})
+                with mock.patch.object(media, "build_opener", return_value=primary) as factory:
+                    with self.assertRaises(media.MediaError) as caught:
+                        media.retrieve(ENTRY, None, 60, preflight=True)
+                self.assertEqual(factory.call_count, 1)
+                self.assertEqual(caught.exception.diagnostics["source_role"], "primary")
+
+    def test_format_manifest_and_size_failures_never_fall_back(self):
+        cases = []
+        cases.append({"source": b"not-json"})
+        cases.append({"source": b"x" * 16385})
+        unsupported = hls_responses()
+        unsupported[PLAYLIST] = b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key"\n'
+        cases.append(unsupported)
+        invalid_segment = hls_responses(b"not-ts")
+        cases.append(invalid_segment)
+        incomplete = hls_responses()
+        incomplete[PLAYLIST] = f"#EXTM3U\n#EXTINF:2,\n{SEGMENT}\n".encode()
+        cases.append(incomplete)
+        for fixtures in cases:
+            primary = FixtureOpener(fixtures)
+            with mock.patch.object(media, "build_opener", return_value=primary) as factory:
+                with self.assertRaises(media.MediaError):
+                    media.retrieve({**ENTRY, "full_episode": True}, None, None, preflight=True)
+            self.assertEqual(factory.call_count, 1)
+
+    def test_midstream_fallback_discards_partial_file_and_all_primary_manifest_state(self):
+        primary_segment = b"\x47" + b"P" * 187
+        backup_segment = b"\x47" + b"B" * 187
+        primary_fixtures = hls_responses(primary_segment)
+        primary_fixtures[PLAYLIST] = f"#EXTM3U\n#EXTINF:60,\n{SEGMENT}\n#EXTINF:60,\n{SEGMENT}-fails\n#EXT-X-ENDLIST\n".encode()
+        primary_fixtures[SEGMENT + "-fails"] = self.http_error(503)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "source.media"
+            primary = FixtureOpener(primary_fixtures)
+            backup = FixtureOpener(self.backup_hls(backup_segment))
+            original_open = backup.open
+            def verify_restart(request, timeout):
+                if urlsplit(request.full_url).path == "/api/dramas/automation-source":
+                    self.assertFalse(target.exists())
+                return original_open(request, timeout)
+            backup.open = verify_restart
+            manifest_info = {"duration": 999}
+            with mock.patch.object(media, "build_opener", side_effect=[primary, backup]):
+                result = media.retrieve({**ENTRY, "full_episode": True}, target, None, manifest_info=manifest_info)
+            self.assertEqual(result, target)
+            self.assertEqual(target.read_bytes(), backup_segment)
+            self.assertEqual(manifest_info, {"duration": 2.0})
+            self.assertTrue(all("synthetic-master" not in request.full_url and "synthetic-segment" not in request.full_url for request in backup.requests))
+
+    def test_hls_to_mp4_fallback_cannot_retain_primary_expected_duration(self):
+        primary = hls_responses()
+        primary[SEGMENT] = URLError("partial primary failure")
+        mp4_path = "/api/dramas/proxy?t=backup-mp4"
+        mp4_bytes = b"\0\0\0\x18ftypisom" + b"synthetic mp4"
+        backup = {"source": json.dumps({"proxy_path": mp4_path, "format": "mp4"}).encode(), mp4_path: mp4_bytes}
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "source.media"
+            manifest_info = {}
+            with mock.patch.object(media, "build_opener", side_effect=[FixtureOpener(primary), FixtureOpener(backup)]):
+                media.retrieve({**ENTRY, "full_episode": True}, target, None, manifest_info=manifest_info)
+            self.assertEqual(manifest_info, {})
+            self.assertEqual(target.read_bytes(), mp4_bytes)
+
+    def test_backup_failure_stops_after_two_attempts_and_removes_its_partial_file(self):
+        backup_fixtures = self.backup_hls()
+        backup_fixtures[self.BACKUP_PLAYLIST] = f"#EXTM3U\n#EXTINF:2,\n{self.BACKUP_SEGMENT}\n#EXTINF:2,\n{self.BACKUP_SEGMENT}-fails\n#EXT-X-ENDLIST\n".encode()
+        backup_fixtures[self.BACKUP_SEGMENT + "-fails"] = URLError("backup private error " + self.BACKUP_KEY)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "source.media"
+            info = {}
+            with mock.patch.object(media, "build_opener", side_effect=[
+                    FixtureOpener({"source": self.http_error(503)}), FixtureOpener(backup_fixtures)]) as factory:
+                with self.assertRaises(media.MediaError) as caught:
+                    media.retrieve({**ENTRY, "full_episode": True}, target, None, manifest_info=info)
+            self.assertEqual(factory.call_count, 2)
+            self.assertFalse(target.exists())
+            self.assertEqual(info, {})
+            self.assertEqual(caught.exception.diagnostics["source_role"], "backup")
+            safe = json.dumps(caught.exception.diagnostics)
+            for private in (KEY, self.BACKUP_KEY, BYPASS, self.BACKUP, ORIGIN, "private error"):
+                self.assertNotIn(private, safe)
+
+    def test_forced_source_verification_never_attempts_another_source(self):
+        for role in ("primary", "backup"):
+            opener = FixtureOpener({"source": self.http_error(503)})
+            with mock.patch.object(media, "build_opener", return_value=opener) as factory:
+                with self.assertRaises(media.MediaError) as caught:
+                    media.retrieve(ENTRY, None, 60, preflight=True, source_role=role)
+            self.assertEqual(factory.call_count, 1)
+            self.assertEqual(caught.exception.diagnostics["source_role"], role)
+            expected = ORIGIN if role == "primary" else self.BACKUP
+            self.assertTrue(opener.requests[0].full_url.startswith(expected + "/"))
+        with mock.patch.object(media, "build_opener") as factory:
+            with self.assertRaises(media.MediaError) as caught:
+                media.retrieve(ENTRY, None, 60, preflight=True, source_role="invalid-private-role")
+        self.assertEqual(caught.exception.code, "source_role_invalid")
+        factory.assert_not_called()
+
+    def test_unconfigured_backup_leaves_primary_single_attempt_behavior(self):
+        primary = FixtureOpener({"source": self.http_error(503)})
+        with mock.patch.object(media, "configurations", return_value=self.sources[:1]):
+            with mock.patch.object(media, "build_opener", return_value=primary) as factory:
+                with self.assertRaises(media.MediaError) as caught:
+                    media.retrieve(ENTRY, None, 60, preflight=True)
+            self.assertEqual(factory.call_count, 1)
+            self.assertEqual(caught.exception.code, "http_503")
+            with mock.patch.object(media, "build_opener") as factory:
+                with self.assertRaises(media.MediaError) as missing:
+                    media.retrieve(ENTRY, None, 60, preflight=True, source_role="backup")
+            self.assertEqual(missing.exception.code, "backup_origin_missing")
+            factory.assert_not_called()
+
+    def test_same_origin_is_not_retried_under_another_role(self):
+        duplicate = [(ORIGIN, self.BACKUP_KEY, "", self.sources[1][3])]
+        primary = FixtureOpener({"source": self.http_error(503)})
+        with mock.patch.object(media, "configurations", return_value=self.sources[:1] + duplicate):
+            with mock.patch.object(media, "build_opener", return_value=primary) as factory:
+                with self.assertRaises(media.MediaError):
+                    media.retrieve(ENTRY, None, 60, preflight=True)
+        self.assertEqual(factory.call_count, 1)
+
+    def test_preflight_byte_budget_is_shared_across_primary_and_backup(self):
+        class FailsAfterBody(Response):
+            def read1(self, size):
+                chunk = super().read(size)
+                if not chunk:
+                    raise URLError("synthetic interrupted transport")
+                return chunk
+        primary = hls_responses()
+        primary[SEGMENT] = FailsAfterBody(TS_SAMPLE * 100000)
+        backup = self.backup_hls(TS_SAMPLE * 50000)
+        with mock.patch.object(media, "build_opener", side_effect=[FixtureOpener(primary), FixtureOpener(backup)]) as factory:
+            with self.assertRaises(media.MediaError) as caught:
+                media.retrieve(ENTRY, None, 60, preflight=True)
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(caught.exception.code, "source_limit")
+        self.assertEqual(caught.exception.diagnostics["source_role"], "backup")
 
 
 if __name__ == "__main__":

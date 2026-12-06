@@ -7,11 +7,14 @@ introduce a different origin, raw media URL, file path, or publishing target.
 import json
 import os
 import re
+from http.client import IncompleteRead
+from ssl import SSLError
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
-from media import MediaError, NoRedirect, configuration, http_diagnostics
+from media import MediaError, NoRedirect, can_retry_with_backup, http_diagnostics
+from media_sources import BACKUP_ORIGIN, SourceConfigError, configurations
 
 
 MAX_BYTES = 96 * 1024
@@ -52,7 +55,7 @@ def normalize_item(raw):
     return item
 
 
-def fetch_catalog(page=1, *, limit=12, source_id=None):
+def fetch_catalog(page=1, *, limit=12, source_id=None, source_role=None):
     if type(page) is not int or not 1 <= page <= MAX_PAGE or type(limit) is not int or not 1 <= limit <= 12:
         raise CatalogError("invalid_catalog_request")
     mode = os.getenv("AUTOMATION_CATALOG_MODE", "approved")
@@ -60,11 +63,48 @@ def fetch_catalog(page=1, *, limit=12, source_id=None):
         raise CatalogError("invalid_catalog_mode")
     if source_id is not None and (not isinstance(source_id, str) or not SOURCE_ID.fullmatch(source_id)):
         raise CatalogError("invalid_catalog_request")
-    origin, secret, bypass, flags = configuration()
-    if origin not in ORIGINS:
-        raise CatalogError("catalog_origin_not_allowed")
+    if source_role not in (None, "primary", "backup"):
+        raise MediaError("source_role_invalid", hop="configuration")
+    try:
+        sources = configurations()
+    except SourceConfigError as exc:
+        raise MediaError(exc.code, hop="configuration", diagnostics=exc.diagnostics) from None
+    if source_role is not None:
+        # Internal verification only: HTTP callers cannot choose another source.
+        sources = [source for source in sources if source[3].get("source_role") == source_role]
+    if not sources:
+        raise MediaError("backup_origin_missing" if source_role == "backup" else "media_origin_missing",
+                         hop="configuration", diagnostics={"source_role": source_role, "origin_configured": False})
+    selected = []
+    seen_origins = set()
+    for source in sources:
+        if source[0] not in ORIGINS and source[0] != BACKUP_ORIGIN:
+            raise CatalogError("catalog_origin_not_allowed")
+        if source[3].get("source_role") not in ("primary", "backup"):
+            raise CatalogError("invalid_catalog_source")
+        if source[0] not in seen_origins:
+            selected.append(source)
+            seen_origins.add(source[0])
+    # Validate the complete selected profile list before any network request.
+    # A promoted backup may occur twice in configuration; never retry its origin.
+    selected = selected[:2]
+    for index, source in enumerate(selected):
+        try:
+            return _fetch_from_source(source, page=page, limit=limit, source_id=source_id, mode=mode)
+        except MediaError as exc:
+            diagnostic = {**source[3], **exc.diagnostics}
+            safe = MediaError(exc.code, hop=diagnostic.get("hop", "source"), diagnostics=diagnostic)
+            if index + 1 < len(selected) and can_retry_with_backup(safe):
+                continue
+            raise safe from None
+
+
+def _fetch_from_source(source, *, page, limit, source_id, mode):
+    origin, secret, bypass, flags = source
     headers = {"Authorization": "Bearer " + secret, "Accept": "application/json"}
-    if bypass:
+    # The Railway origin has its own credential and never receives Vercel's
+    # protection bypass, even if that value appears in a supplied profile.
+    if bypass and origin in ORIGINS:
         headers["x-vercel-protection-bypass"] = bypass
     query = {"id": source_id} if source_id else {"page": page, "limit": limit}
     request = Request(origin + "/api/dramas/automation-catalog?" + urlencode(query), headers=headers)
@@ -82,14 +122,15 @@ def fetch_catalog(page=1, *, limit=12, source_id=None):
         finally:
             exc.close()
         raise MediaError("http_" + str(exc.code), hop="source", diagnostics=diagnostic) from None
-    except (TimeoutError, URLError):
-        raise CatalogError("catalog_unavailable") from None
+    except (TimeoutError, URLError, ConnectionError, IncompleteRead, SSLError) as exc:
+        timeout = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+        raise MediaError("timeout" if timeout else "network", hop="source", diagnostics=flags) from None
     try:
         body = json.loads(data)
     except (ValueError, UnicodeError):
         raise CatalogError("invalid_catalog_response") from None
     if (not isinstance(body, dict) or body.get("mode") != mode or
-            body.get("page") != page or not isinstance(body.get("items"), list) or
+            type(body.get("page")) is not int or body["page"] != page or not isinstance(body.get("items"), list) or
             len(body["items"]) > limit or type(body.get("has_more")) is not bool):
         raise CatalogError("invalid_catalog_response")
     next_page = body.get("next_page")
