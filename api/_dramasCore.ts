@@ -1691,6 +1691,31 @@ export async function handleDramasApiRequest(
     return;
   }
 
+  if (action === 'automation-source') {
+    const secret = process.env.ZEOSTREAM_MEDIA_SERVICE_KEY || '';
+    const actual = Buffer.from(req.headers.authorization || '');
+    const expected = Buffer.from('Bearer ' + secret);
+    if (secret.length < 32 || actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+      sendJson(res, 401, { error: 'unauthorized' }); return;
+    }
+    if (req.method !== 'GET') { sendJson(res, 405, { error: 'method_not_allowed' }); return; }
+    try {
+      const catalog = JSON.parse(process.env.AUTOMATION_APPROVED_CATALOG || '[]');
+      const id = asString(searchParams.get('id'));
+      const ep = Number(searchParams.get('ep'));
+      if (!Number.isSafeInteger(ep) || ep < 1 || !Array.isArray(catalog) ||
+          !catalog.some(e => e.approved === true && e.drama_id === id && e.episode === ep)) {
+        sendJson(res, 403, { error: 'not_approved' }); return;
+      }
+      const playback = await fetchEpisodeStreamNormalized(id, String(ep), 'en');
+      if (!playback.playable || playback.locked) { sendJson(res, 404, { error: 'not_playable' }); return; }
+      const stream = playback.streams.find(s => s.format === 'mp4');
+      if (!stream) { sendJson(res, 422, { error: 'direct_mp4_required' }); return; }
+      sendJson(res, 200, { proxy_path: stream.proxyUrl }, 'private, no-store');
+    } catch { sendJson(res, 502, { error: 'source_unavailable' }); }
+    return;
+  }
+
   if (action === 'download') {
     try {
       const verifiedUser = await verifyFirebaseAuthHeader(req.headers.authorization);
