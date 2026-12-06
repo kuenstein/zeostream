@@ -1707,7 +1707,7 @@ export async function handleDramasApiRequest(
       const id = asString(searchParams.get('id'));
       const ep = Number(searchParams.get('ep'));
       if (!Number.isSafeInteger(ep) || ep < 1 || !Array.isArray(catalog) ||
-          !catalog.some(e => e.approved === true && e.drama_id === id && e.episode === ep)) {
+          !catalog.some(e => e?.approved === true && (e.source_drama_id ?? e.drama_id) === id && e.episode === ep)) {
         sendJson(res, 403, { error: 'not_approved' }); return;
       }
       const playback = await fetchEpisodeStreamNormalized(id, String(ep), 'en');

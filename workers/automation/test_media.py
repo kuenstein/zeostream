@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import media
 from render import render
@@ -87,6 +87,38 @@ class MediaRetrievalTests(unittest.TestCase):
                 self.assertEqual(headers["authorization"], "Bearer " + KEY)
             else:
                 self.assertNotIn("authorization", headers)
+
+    def test_approved_source_mapping_preserves_original_drama_reservation(self):
+        entry = {**ENTRY, "source_drama_id": "zs_canonical-approved-source"}
+        before = dict(entry)
+        opener = FixtureOpener(hls_responses())
+        with mock.patch.object(media, "build_opener", return_value=opener):
+            result = media.retrieve(entry, None, 15, preflight=True)
+        self.assertEqual(result, "hls")
+        query = parse_qs(urlsplit(opener.requests[0].full_url).query)
+        self.assertEqual(query["id"], ["zs_canonical-approved-source"])
+        self.assertEqual(entry, before)
+        self.assertEqual(entry["drama_id"], ENTRY["drama_id"])
+
+    def test_invalid_source_mapping_fails_before_network(self):
+        invalid_ids = (None, True, 123, "", "not-a-zeostream-id",
+                       "https://attacker.example.test/source", "zs_good&ep=2",
+                       "zs_good\nsecret", "zs_" + "x" * 121)
+        for invalid in invalid_ids:
+            with self.subTest(value_type=type(invalid).__name__):
+                entry = {**ENTRY, "source_drama_id": invalid}
+                before = dict(entry)
+                with mock.patch.object(media, "build_opener") as opener:
+                    with self.assertRaises(media.MediaError) as caught:
+                        media.retrieve(entry, None, 15, preflight=True)
+                self.assertEqual(caught.exception.code, "invalid_source_identifier")
+                opener.assert_not_called()
+                self.assertEqual(entry, before)
+
+    def test_without_source_mapping_uses_original_approved_id(self):
+        _, opener = self.retrieve_with(hls_responses())
+        query = parse_qs(urlsplit(opener.requests[0].full_url).query)
+        self.assertEqual(query["id"], [ENTRY["drama_id"]])
 
     def test_hls_preflight_rejects_unsupported_playlist_before_recovery(self):
         fixtures = hls_responses()

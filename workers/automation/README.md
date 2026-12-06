@@ -18,6 +18,8 @@ Deploy only feature/facebook-auto-publisher to Railway staging. Keep one Gunicor
 
 An approved entry includes approved: true, drama_id, integer episode, title, and watch_url; description is optional. A /data/approved.json file overrides the environment catalog. Both worker and source API require that exact episode to be approved. A file entry can instead name an authorized local file under /data/approved.
 
+An optional source_drama_id in the server-managed approved catalog maps an existing reservation to a verified canonical media identifier. Use it only after verifying the same approved title and episode against the live catalog. It does not create a new job, change the stored reservation, or accept a source override from the client request. Configure the identical mapping on Preview and staging.
+
 Vercel environment changes require a fresh Preview deployment; branch-specific values can override general Preview values. Never store credentials in Git. The media bearer credential is sent only to the configured origin's automation-source API. The Vercel bypass header accompanies source and signed proxy requests to that origin. Redirects are rejected.
 
 The optional Vercel automation gateway stays separately controlled by AUTOMATION_ENABLED=false. Staging verification calls the worker directly and does not require enabling the gateway or a publishing Zap.
@@ -59,6 +61,8 @@ staging_verify.py starts beside the web process but is disabled by default. It u
 preflight reads job status and checks media without changing counters. recover-export requires passing preflight, then uses the existing HTTP recovery/retry guards at most once, polls the same job, and validates the MP4 and signed public download. The runner never imports the web service or writes job rows directly.
 
 Persistent one-shot records and a per-job lock prevent restarts or overlapping processes from replaying mutations. A changed run ID is an explicit new operation. Only sanitized results reach logs and verification reports. Clear the mode after verification; do not leave an export test armed for later deployments.
+
+Verification failure is recorded in the structured report; the background verifier does not stop the API server. Assess the report status separately from Railway deployment health.
 
 ## Release checks
 

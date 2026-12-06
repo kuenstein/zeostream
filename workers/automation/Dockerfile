@@ -9,5 +9,5 @@ RUN python -m unittest -v
 RUN useradd --uid 10001 --create-home worker && mkdir /data && chown worker:worker /data
 ENV AUTOMATION_DATA_DIR=/data
 EXPOSE 8080
-CMD ["sh","-c","mkdir -p /data/approved /data/clips && chown -R worker:worker /data && exec gosu worker sh -c 'python staging_verify.py & exec gunicorn --workers 1 --threads 4 --bind 0.0.0.0:8080 service:app'"]
+CMD ["sh","-c","mkdir -p /data/approved /data/clips && chown -R worker:worker /data && exec gosu worker sh -c '(python staging_verify.py || :) & exec gunicorn --workers 1 --threads 4 --bind 0.0.0.0:8080 service:app'"]
 

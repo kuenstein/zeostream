@@ -28,6 +28,7 @@ ERROR_CODES = frozenset({
     "invalid_segment_duration", "empty_playlist", "unsupported_segment_format",
     "source_limit", "empty_source", "timeout", "network", "invalid_source_response",
     "unsupported_format", "invalid_media_sample", "manifest_depth", "failed",
+    "invalid_source_identifier",
 })
 DIAGNOSTIC_ENUMS = {
     "hop": frozenset({"configuration", "source", "media_sample", "manifest", "segment"}),
@@ -238,6 +239,12 @@ def validate_ts(data):
 
 
 def retrieve(entry, target, duration, preflight=False):
+    # The worker's approved server-side catalog may explicitly map a stable job
+    # reservation to the canonical upstream identifier. Request bodies never
+    # supply this mapping, and the original drama_id is never rewritten.
+    source_id = entry.get("source_drama_id", entry.get("drama_id"))
+    if not isinstance(source_id, str) or not re.fullmatch(r"zs_[A-Za-z0-9_-]{1,120}", source_id):
+        raise MediaError("invalid_source_identifier", hop="source")
     origin, secret, bypass, flags = configuration()
     deadline = time.monotonic() + (45 if preflight else 120)
     total_limit = (24 if preflight else 100) * 1024**2
@@ -294,7 +301,7 @@ def retrieve(entry, target, duration, preflight=False):
             raise MediaError("empty_source", hop=hop, diagnostics=flags)
         return bytes(data)
 
-    query = urlencode({"id": entry["drama_id"], "ep": entry["episode"]})
+    query = urlencode({"id": source_id, "ep": entry["episode"]})
     raw_source = fetch("/api/dramas/automation-source?" + query, 16384, "source", source=True)
     try:
         info = json.loads(raw_source)

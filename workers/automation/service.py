@@ -99,7 +99,7 @@ def process(job, entry, duration, width):
                 source = retrieve(entry, source, duration)
             stage = 'render'
             result = render(source, output / (job + ".mp4"), duration, width)
-        metadata = {k: entry[k] for k in ("drama_id","title","episode","watch_url","description") if k in entry}
+        metadata = {k: entry[k] for k in ("drama_id","source_drama_id","title","episode","watch_url","description") if k in entry}
         metadata.update(result)
         with db() as c:
             c.execute("UPDATE jobs SET state='completed', metadata=?, token=?, expires=? WHERE id=?",
