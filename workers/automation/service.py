@@ -40,11 +40,19 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 def retrieve(entry, target):
-    # Use the existing owner-authenticated download route; never accept arbitrary URLs.
-    token = os.environ["ZEOSTREAM_OWNER_ID_TOKEN"]
-    query = urlencode({"id": entry["drama_id"], "ep": entry["episode"], "lang": "en"})
-    req = Request("https://www.zeoz.me/api/dramas/download?" + query,
-                  headers={"Authorization": "Bearer " + token})
+    from urllib.parse import urlsplit
+    origin = os.environ["ZEOSTREAM_MEDIA_ORIGIN"].rstrip("/")
+    parsed = urlsplit(origin)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+        raise ValueError("Invalid media origin")
+    query = urlencode({"id": entry["drama_id"], "ep": entry["episode"]})
+    req = Request(origin + "/api/dramas/automation-source?" + query,
+                  headers={"Authorization": "Bearer " + os.environ["ZEOSTREAM_MEDIA_SERVICE_KEY"]})
+    with build_opener(NoRedirect()).open(req, timeout=15) as response:
+        path = json.loads(response.read(16384))["proxy_path"]
+    if not isinstance(path, str) or not path.startswith("/api/dramas/proxy?t="):
+        raise ValueError("Invalid proxy path")
+    req = Request(origin + path)
     deadline = time.monotonic() + 120
     total = 0
     with build_opener(NoRedirect()).open(req, timeout=15) as response, target.open("wb") as dest:
@@ -149,13 +157,6 @@ def api(action):
             return jsonify(job_id=row["id"],status=status,data=data)
         if action == "published":
             return jsonify(error="publishing_disabled"), 403
-            post = body.get("facebook_post_id")
-            if not isinstance(post,str) or not post or len(post)>256:
-                return jsonify(error="invalid_post"),400
-            if row["state"] == "published" and row["post"] == post:
-                return jsonify(status="published")
-            changed = c.execute("UPDATE jobs SET state='published',post=? WHERE id=? AND state='completed'",(post,row["id"])).rowcount
-            return (jsonify(status="published"),200) if changed else (jsonify(error="invalid_state"),409)
         if action == "failed":
             # Preserve reservation; manual reconciliation is required before retry.
             c.execute("UPDATE jobs SET state='publish_failed' WHERE id=? AND state='completed'",(row["id"],))
