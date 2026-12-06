@@ -1,6 +1,8 @@
 import os, json, sqlite3, secrets, hmac, pathlib, time, tempfile, shutil, threading
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
+import re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, request, jsonify, send_from_directory
 from render import render
@@ -28,6 +30,8 @@ with db() as c:
     c.execute("""CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY, drama TEXT UNIQUE NOT NULL, state TEXT NOT NULL,
       metadata TEXT NOT NULL, token TEXT, expires INTEGER, post TEXT)""")
+    if "retries" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
+        c.execute("ALTER TABLE jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
     c.execute("UPDATE jobs SET state='failed' WHERE state IN ('queued','processing')")
 
 def catalog():
@@ -39,7 +43,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def retrieve(entry, target):
+def retrieve(entry, target, duration):
     from urllib.parse import urlsplit
     origin = os.environ["ZEOSTREAM_MEDIA_ORIGIN"].rstrip("/")
     parsed = urlsplit(origin)
@@ -49,25 +53,76 @@ def retrieve(entry, target):
     req = Request(origin + "/api/dramas/automation-source?" + query,
                   headers={"Authorization": "Bearer " + os.environ["ZEOSTREAM_MEDIA_SERVICE_KEY"]})
     with build_opener(NoRedirect()).open(req, timeout=15) as response:
-        path = json.loads(response.read(16384))["proxy_path"]
+        source_info = json.loads(response.read(16384))
+        path = source_info["proxy_path"]
     if not isinstance(path, str) or not path.startswith("/api/dramas/proxy?t="):
         raise ValueError("Invalid proxy path")
-    req = Request(origin + path)
     deadline = time.monotonic() + 120
     total = 0
-    with build_opener(NoRedirect()).open(req, timeout=15) as response, target.open("wb") as dest:
-        if response.headers.get_content_type() not in ("video/mp2t", "video/mp4", "application/octet-stream"):
-            raise ValueError("Unexpected media type")
-        while True:
-            chunk = response.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > 100 * 1024**2 or time.monotonic() > deadline:
-                raise ValueError("Source limit exceeded")
-            dest.write(chunk)
-    if not total:
-        raise ValueError("Empty source")
+    opener = build_opener(NoRedirect())
+    def fetch(path, limit, dest=None):
+        nonlocal total
+        if not re.fullmatch(r"/api/dramas/proxy\?t=[A-Za-z0-9_.%~-]+", path):
+            raise ValueError("invalid_proxy_reference")
+        data = bytearray()
+        size = 0
+        with opener.open(Request(origin + path), timeout=15) as response:
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                size += len(chunk)
+                total += len(chunk)
+                if size > limit or total > 100 * 1024**2 or time.monotonic() > deadline:
+                    raise ValueError("source_limit")
+                if dest is None:
+                    data.extend(chunk)
+                else:
+                    dest.write(chunk)
+        if not size:
+            raise ValueError("empty_source")
+        return bytes(data)
+    if source_info.get("format") != "hls":
+        with target.open("wb") as dest:
+            fetch(path, 100 * 1024**2, dest)
+        return target
+    for depth in range(4):
+        lines = [x.strip() for x in fetch(path, 512 * 1024).decode("utf-8-sig").splitlines() if x.strip()]
+        if not lines or lines[0] != "#EXTM3U":
+            raise ValueError("invalid_manifest")
+        if any(x.startswith(("#EXT-X-KEY", "#EXT-X-SESSION-KEY", "#EXT-X-MAP", "#EXT-X-BYTERANGE", "#EXT-X-MEDIA:", "#EXT-X-DISCONTINUITY", "#EXT-X-PART")) for x in lines):
+            raise ValueError("unsupported_hls_features")
+        variants = [(i,x) for i,x in enumerate(lines) if x.startswith("#EXT-X-STREAM-INF:")]
+        if not variants:
+            break
+        i,_ = min(variants, key=lambda v: int((re.search(r"(?:[:,])BANDWIDTH=(\d+)",v[1]) or [0,999999999])[1]))
+        path = lines[i+1]
+    else:
+        raise ValueError("manifest_depth")
+    elapsed = 0.0
+    count = 0
+    pending = None
+    with target.open("wb") as dest:
+        for line in lines:
+            if line.startswith("#EXTINF:"):
+                pending = float(line.split(":",1)[1].split(",",1)[0])
+                if not 0 < pending <= 120:
+                    raise ValueError("invalid_segment_duration")
+            elif not line.startswith("#"):
+                if pending is None or count >= 120:
+                    raise ValueError("invalid_segment")
+                segment = fetch(line, 20 * 1024**2)
+                if len(segment) < 188 or segment[0] != 0x47:
+                    raise ValueError("unsupported_segment_format")
+                dest.write(segment)
+                elapsed += pending
+                count += 1
+                pending = None
+                if elapsed >= duration:
+                    break
+    if not count:
+        raise ValueError("empty_playlist")
+    return target
 
 def cleanup():
     with db() as c:
@@ -88,6 +143,7 @@ def cleanup_loop():
 threading.Thread(target=cleanup_loop, daemon=True).start()
 
 def process(job, entry, duration, width):
+    stage = 'prepare'
     try:
         with db() as c:
             c.execute("UPDATE jobs SET state='processing' WHERE id=?", (job,))
@@ -101,17 +157,29 @@ def process(job, entry, duration, width):
                     raise ValueError("Invalid approved source")
             else:
                 source = pathlib.Path(tmp) / "source.media"
-                retrieve(entry, source)
+                stage = 'retrieve'
+                source = retrieve(entry, source, duration)
+            stage = 'render'
             result = render(source, output / (job + ".mp4"), duration, width)
         metadata = {k: entry[k] for k in ("drama_id","title","episode","watch_url","description") if k in entry}
         metadata.update(result)
         with db() as c:
             c.execute("UPDATE jobs SET state='completed', metadata=?, token=?, expires=? WHERE id=?",
                       (json.dumps(metadata), secrets.token_urlsafe(32), int(time.time())+3600, job))
-    except Exception:
+    except Exception as exc:
+        code = stage + "_failed"
+        if isinstance(exc, HTTPError):
+            code = stage + "_http_" + str(exc.code)
+        elif isinstance(exc, URLError):
+            code = stage + "_network"
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            code = stage + "_timeout"
+        elif isinstance(exc, ValueError) and str(exc) in {"unsupported_hls_features","invalid_manifest","invalid_proxy_reference","source_limit","empty_source","unsupported_segment_format","manifest_depth","invalid_segment","invalid_segment_duration","empty_playlist"}:
+            code = str(exc)
+        app.logger.warning("job=%s failure=%s", job, code)
         (output / (job + ".mp4")).unlink(missing_ok=True)
         with db() as c:
-            c.execute("UPDATE jobs SET state='failed' WHERE id=?", (job,))
+            c.execute("UPDATE jobs SET state='failed',metadata=? WHERE id=?", (json.dumps({"error_code":code}),job))
 
 @app.post("/<action>")
 def api(action):
@@ -146,6 +214,18 @@ def api(action):
         row = c.execute("SELECT * FROM jobs WHERE id=?", (body.get("job_id"),)).fetchone()
         if not row:
             return jsonify(error="not_found"), 404
+        if action == "retry":
+            entry = next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == body.get("episode")), None)
+            duration = body.get("duration",60)
+            width = {"720p":720,"1080p":1080}.get(str(body.get("resolution","720p")))
+            if not entry or type(duration) is not int or not 15 <= duration <= 90 or not width:
+                return jsonify(error="invalid_retry"),400
+            changed = c.execute("UPDATE jobs SET state='queued',metadata='{}',token=NULL,expires=NULL,retries=retries+1 WHERE id=? AND state='failed' AND retries<3",(row["id"],)).rowcount
+            if not changed:
+                return jsonify(error="retry_not_allowed"),409
+            c.commit()
+            pool.submit(process,row["id"],entry,duration,width)
+            return jsonify(job_id=row["id"],status="queued"),202
         if action == "jobs":
             data = json.loads(row["metadata"])
             status = row["state"]
