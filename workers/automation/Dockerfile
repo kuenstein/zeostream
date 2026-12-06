@@ -4,6 +4,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY render.py service.py ./
+RUN ffmpeg -v error -f lavfi -i testsrc2=size=180x320:rate=15 -f lavfi -i sine=frequency=440 -t 2 -c:v libx264 -c:a aac /tmp/test.mp4 && python render.py /tmp/test.mp4 /tmp/export.mp4 --duration 15 --width 720 && rm /tmp/test.mp4 /tmp/export.mp4
 RUN useradd --uid 10001 --create-home worker && mkdir /data && chown worker:worker /data
 USER worker
 ENV AUTOMATION_DATA_DIR=/data
