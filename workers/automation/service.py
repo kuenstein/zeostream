@@ -32,6 +32,8 @@ with db() as c:
       metadata TEXT NOT NULL, token TEXT, expires INTEGER, post TEXT)""")
     if "retries" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
         c.execute("ALTER TABLE jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
+    if "recovered" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
+        c.execute("ALTER TABLE jobs ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0")
     c.execute("UPDATE jobs SET state='failed' WHERE state IN ('queued','processing')")
 
 def catalog():
@@ -43,7 +45,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def retrieve(entry, target, duration):
+def retrieve(entry, target, duration, preflight=False):
     origin = os.environ["ZEOSTREAM_MEDIA_ORIGIN"].rstrip("/")
     parsed = urlsplit(origin)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
@@ -58,6 +60,17 @@ def retrieve(entry, target, duration):
         path = source_info["proxy_path"]
     if not isinstance(path, str) or not path.startswith("/api/dramas/proxy?t="):
         raise ValueError("Invalid proxy path")
+    if preflight:
+        if not re.fullmatch(r"/api/dramas/proxy\?t=[A-Za-z0-9_.%~-]+", path):
+            raise ValueError("invalid_proxy_reference")
+        fmt = source_info.get("format")
+        if fmt not in ("mp4", "hls"):
+            raise ValueError("unsupported_format")
+        with build_opener(NoRedirect()).open(Request(origin + path, headers={**preview_headers, "Range":"bytes=0-1023"}), timeout=10) as response:
+            sample = response.read(1024)
+        if not sample or (fmt == "hls" and not sample.lstrip(b"\xef\xbb\xbf").startswith(b"#EXTM3U")) or (fmt == "mp4" and b"ftyp" not in sample[:64]):
+            raise ValueError("invalid_media_sample")
+        return fmt
     deadline = time.monotonic() + 120
     total = 0
     opener = build_opener(NoRedirect())
@@ -143,6 +156,35 @@ def cleanup_loop():
 
 threading.Thread(target=cleanup_loop, daemon=True).start()
 
+def failure_code(stage, exc):
+    code = stage + "_failed"
+    if isinstance(exc, HTTPError):
+        code = stage + "_http_" + str(exc.code)
+        if 300 <= exc.code < 400:
+            try:
+                location = exc.headers.get("Location", "")
+                target = urlsplit(urljoin(exc.geturl(), location))
+                original = urlsplit(os.environ.get("ZEOSTREAM_MEDIA_ORIGIN", ""))
+                if not location:
+                    kind = "missing_location"
+                elif target.hostname in ("vercel.com", "auth.vercel.com"):
+                    kind = "vercel_domain"
+                elif (target.scheme, target.netloc) == (original.scheme, original.netloc):
+                    kind = "same_origin"
+                else:
+                    kind = "other_origin"
+            except ValueError:
+                kind = "invalid_location"
+            code += "_" + kind
+            code += "_bypass_configured" if os.getenv("VERCEL_AUTOMATION_BYPASS_SECRET") else "_bypass_missing"
+    elif isinstance(exc, URLError):
+        code = stage + "_network"
+    elif isinstance(exc, subprocess.TimeoutExpired):
+        code = stage + "_timeout"
+    elif isinstance(exc, ValueError) and str(exc) in {"unsupported_hls_features","invalid_manifest","invalid_proxy_reference","source_limit","empty_source","unsupported_segment_format","manifest_depth","invalid_segment","invalid_segment_duration","empty_playlist"}:
+        code = str(exc)
+    return code
+
 def process(job, entry, duration, width):
     stage = 'prepare'
     try:
@@ -168,32 +210,7 @@ def process(job, entry, duration, width):
             c.execute("UPDATE jobs SET state='completed', metadata=?, token=?, expires=? WHERE id=?",
                       (json.dumps(metadata), secrets.token_urlsafe(32), int(time.time())+3600, job))
     except Exception as exc:
-        code = stage + "_failed"
-        if isinstance(exc, HTTPError):
-            code = stage + "_http_" + str(exc.code)
-            if 300 <= exc.code < 400:
-                try:
-                    location = exc.headers.get("Location", "")
-                    target = urlsplit(urljoin(exc.geturl(), location))
-                    original = urlsplit(os.environ.get("ZEOSTREAM_MEDIA_ORIGIN", ""))
-                    if not location:
-                        kind = "missing_location"
-                    elif target.hostname in ("vercel.com", "auth.vercel.com"):
-                        kind = "vercel_domain"
-                    elif (target.scheme, target.netloc) == (original.scheme, original.netloc):
-                        kind = "same_origin"
-                    else:
-                        kind = "other_origin"
-                except ValueError:
-                    kind = "invalid_location"
-                code += "_" + kind
-                code += "_bypass_configured" if os.getenv("VERCEL_AUTOMATION_BYPASS_SECRET") else "_bypass_missing"
-        elif isinstance(exc, URLError):
-            code = stage + "_network"
-        elif isinstance(exc, subprocess.TimeoutExpired):
-            code = stage + "_timeout"
-        elif isinstance(exc, ValueError) and str(exc) in {"unsupported_hls_features","invalid_manifest","invalid_proxy_reference","source_limit","empty_source","unsupported_segment_format","manifest_depth","invalid_segment","invalid_segment_duration","empty_playlist"}:
-            code = str(exc)
+        code = failure_code(stage, exc)
         app.logger.warning("job=%s failure=%s", job, code)
         (output / (job + ".mp4")).unlink(missing_ok=True)
         with db() as c:
@@ -232,6 +249,20 @@ def api(action):
         row = c.execute("SELECT * FROM jobs WHERE id=?", (body.get("job_id"),)).fetchone()
         if not row:
             return jsonify(error="not_found"), 404
+        if action in ("preflight", "recover"):
+            entry = next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == body.get("episode")), None)
+            if not entry or entry.get("file"):
+                return jsonify(error="invalid_preflight"),400
+            if action == "recover" and (row["id"] != "edeff7bd27151a611bc44fa9314ccf93" or row["state"] != "failed" or row["retries"] < 3 or row["recovered"] or body.get("confirm") != "recover_test_job"):
+                return jsonify(error="recovery_not_allowed"),409
+            try:
+                fmt = retrieve(entry,None,0,preflight=True)
+            except Exception as exc:
+                return jsonify(status="failed",error_code=failure_code("preflight",exc)),200
+            if action == "preflight":
+                return jsonify(status="passed",format=fmt,retries_used=row["retries"],retries_remaining=max(0,3-row["retries"]),publish_allowed=False)
+            changed = c.execute("UPDATE jobs SET retries=2,recovered=1 WHERE id=? AND state='failed' AND retries>=3 AND recovered=0",(row["id"],)).rowcount
+            return (jsonify(status="recovered",retries_remaining=1),200) if changed else (jsonify(error="recovery_not_allowed"),409)
         if action == "retry":
             entry = next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == body.get("episode")), None)
             duration = body.get("duration",60)
@@ -252,7 +283,7 @@ def api(action):
                     status = "expired"
                 else:
                     data.update(video_url=f"{base}/clips/{row['id']}/{row['token']}",publish_allowed=False)
-            return jsonify(job_id=row["id"],status=status,data=data)
+            return jsonify(job_id=row["id"],status=status,data=data,retries_used=row["retries"],retries_remaining=max(0,3-row["retries"]),recovery_used=bool(row["recovered"]))
         if action == "published":
             return jsonify(error="publishing_disabled"), 403
         if action == "failed":
