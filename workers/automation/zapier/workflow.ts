@@ -1,7 +1,8 @@
-// Zapier entrypoint for the Railway-controlled sequential episode publisher.
+// Zapier entrypoint for Railway-controlled hourly first-episode series promos.
 // Connection alias: zeo_facebook -> 02247121-a2f4-8607-89f9-71bdcf878b71.
 // Trigger: WebHookCLIAPI / hook_v2 / version 1.2.2 / params {} / no auth.
-// The worker controls series selection, episode order, captions and cadence.
+// Railway selects each series once, renders Episode 1 plus its five-second
+// continuation end card, and controls the hourly cadence and exact series URL.
 import { defineDurable } from "@zapier/zapier-durable";
 import { createZapierSdk } from "@zapier/zapier-sdk";
 import { z } from "zod";
@@ -13,6 +14,8 @@ const PAGE = "1438745002661985";
 const ID = /^[a-f0-9]{32}$/;
 const CAPABILITY = /^[A-Za-z0-9_-]{43}$/;
 const VIDEO_ID = /^[1-9][0-9]{0,31}$/;
+const SOURCE_ID = /^zs_(?!ref_)[A-Za-z0-9_-]{1,120}$/;
+const WATCH_ORIGIN = "https://www.zeoz.me";
 
 const InputSchema = z.object({
   delivery_id: z.string().nullable().optional(),
@@ -31,6 +34,12 @@ type Claim = {
   expires: number;
   receipt_capability: string;
   publish_allowed: true;
+  publication_policy: "first_episode";
+  source_drama_id: string;
+  episode: 1;
+  end_card_version: "series-promo-v1";
+  end_card_seconds: 5;
+  continuation_url: string;
 };
 type PublishResult =
   | { status: "skipped" | "held"; reason: string; delivery_id: string }
@@ -71,7 +80,17 @@ function validatedClaim(value: RecordValue, delivery: string, now: number): Clai
       typeof value.description !== "string" || value.description.length > 10000 ||
       typeof value.receipt_capability !== "string" || !CAPABILITY.test(value.receipt_capability) ||
       typeof value.expires !== "number" || !Number.isSafeInteger(value.expires) ||
-      value.expires <= now + 180 || typeof value.video_url !== "string") return undefined;
+      value.expires <= now + 180 || typeof value.video_url !== "string" ||
+      value.publication_policy !== "first_episode" || value.episode !== 1 ||
+      value.end_card_version !== "series-promo-v1" || value.end_card_seconds !== 5 ||
+      typeof value.source_drama_id !== "string" || !SOURCE_ID.test(value.source_drama_id) ||
+      typeof value.continuation_url !== "string") return undefined;
+  // Legacy sequential claims and a generic homepage link cannot be promoted.
+  // Exact equality excludes encoded IDs, additional parameters, credentials,
+  // ports, fragments, and links that lead to a different series or episode.
+  const continuation = `${WATCH_ORIGIN}/watch/${value.source_drama_id}?season=1&episode=2`;
+  if (value.continuation_url !== continuation ||
+      !value.description.split(/\s+/).includes(continuation)) return undefined;
   let url: URL;
   try { url = new URL(value.video_url); } catch { return undefined; }
   if (url.origin !== WORKER || url.username || url.password || url.search || url.hash ||
@@ -81,7 +100,7 @@ function validatedClaim(value: RecordValue, delivery: string, now: number): Clai
 }
 
 export default defineDurable({
-  name: "ZeoStream — ordered full episodes to Facebook every 30 minutes",
+  name: "ZeoStream — hourly first-episode series promotions",
   inputSchema: InputSchema,
   run: async (ctx, rawInput) => {
     const input = InputSchema.parse(rawInput);

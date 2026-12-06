@@ -7,6 +7,7 @@ from media import MediaError, retrieve
 import facebook_handoff
 import recurring_publisher
 from remote_catalog import CatalogError, fetch_catalog
+from promotion import POLICY as PROMOTION_POLICY, prepare_promotion, valid_promotion_metadata
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16384
@@ -44,6 +45,15 @@ with db() as c:
     recurring_publisher.init_schema(c)
     c.execute("CREATE TABLE IF NOT EXISTS publisher_catalog_cursor (id INTEGER PRIMARY KEY CHECK(id=1), page INTEGER NOT NULL)")
     c.execute("INSERT OR IGNORE INTO publisher_catalog_cursor(id,page) VALUES(1,1)")
+
+# A policy transition must also invalidate unclaimed old deliveries while the
+# publisher is paused. Permanent receipts and uncertain claims are retained.
+try:
+    migration_report = recurring_publisher.migrate_policy(db, recurring_publisher.load_config(os.environ))
+    if migration_report.get("applied"):
+        print(json.dumps({"event": "publisher_policy_migration", **migration_report}, sort_keys=True), flush=True)
+except recurring_publisher.PublisherError as exc:
+    print(json.dumps({"event": "publisher_policy_migration", "status": "failed", "error_code": exc.code}), flush=True)
 
 # This narrowly scoped, operator-configured handoff never performs a Facebook
 # request or exposes a control credential. Repeated startup cannot reserve a
@@ -140,6 +150,11 @@ def retry_state(row):
 def process(job, entry, duration, width):
     stage = 'prepare'
     try:
+        is_promotion = entry.get("publication_policy") == PROMOTION_POLICY
+        if is_promotion:
+            if duration is not None or width != 720:
+                raise ValueError("Invalid promotion settings")
+            entry = prepare_promotion(entry)
         with db() as c:
             c.execute("UPDATE jobs SET state='processing',entry_json=? WHERE id=?", (json.dumps(entry), job))
         cleanup()
@@ -147,6 +162,11 @@ def process(job, entry, duration, width):
             raise ValueError("Insufficient disk space")
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             manifest_info = {}
+            if is_promotion:
+                stage = 'preflight'
+                continuation = {**entry, "episode": 2}
+                retrieve(continuation, None, None, preflight=True)
+                entry = {**entry, "continuation_preflight_passed": True}
             if entry.get("file"):
                 source = (media / entry["file"]).resolve(strict=True)
                 if not source.is_relative_to(media) or not source.is_file():
@@ -156,9 +176,17 @@ def process(job, entry, duration, width):
                 stage = 'retrieve'
                 source = retrieve(entry, source, duration, manifest_info=manifest_info) if entry.get("full_episode") is True else retrieve(entry, source, duration)
             stage = 'render'
-            result = render(source, output / (job + ".mp4"), duration, width, expected_duration=manifest_info.get("duration")) if entry.get("full_episode") is True else render(source, output / (job + ".mp4"), duration, width)
-        metadata = {k: entry[k] for k in ("drama_id","source_drama_id","title","episode","episode_count","full_episode","watch_url","description") if k in entry}
+            if entry.get("full_episode") is True:
+                options = {"expected_duration": manifest_info.get("duration")}
+                if is_promotion:
+                    options["end_card_title"] = entry["title"]
+                result = render(source, output / (job + ".mp4"), duration, width, **options)
+            else:
+                result = render(source, output / (job + ".mp4"), duration, width)
+        metadata = {k: entry[k] for k in ("drama_id","source_drama_id","title","episode","episode_count","full_episode","watch_url","description","publication_policy","continuation_url","continuation_preflight_passed") if k in entry}
         metadata.update(result)
+        if is_promotion and not valid_promotion_metadata(metadata):
+            raise ValueError("Invalid promotion output")
         with db() as c:
             c.execute("UPDATE jobs SET state='completed', metadata=?, token=?, expires=? WHERE id=?",
                       (json.dumps(metadata), secrets.token_urlsafe(32), int(time.time())+3600, job))

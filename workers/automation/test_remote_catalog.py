@@ -63,7 +63,7 @@ class CatalogTests(unittest.TestCase):
         result, opener = self.fetch(self.body())
         item = result["items"][0]
         self.assertEqual(set(item), {"approved", "drama_id", "title", "episode", "episode_count", "watch_url"})
-        self.assertEqual(item["watch_url"], catalog.CATALOG_URL)
+        self.assertEqual(item["watch_url"], "https://www.zeoz.me/watch/" + item["drama_id"] + "?season=1&episode=1")
         request = opener.open.call_args.args[0]
         self.assertTrue(request.full_url.startswith(ORIGIN + "/api/dramas/automation-catalog?"))
         self.assertEqual(request.get_header("Authorization"), "Bearer " + "s" * 64)

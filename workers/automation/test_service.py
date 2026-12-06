@@ -266,6 +266,41 @@ class WorkerApiTests(unittest.TestCase):
         self.assertFalse(clip.exists())
         self.assertEqual({path.name for path in service.root.iterdir()}, before)
 
+    def test_promotion_process_checks_continuation_and_preserves_card_proof(self):
+        self.seed(retries=0)
+        entry = service.prepare_promotion({**ENTRY, "episode_count": 73})
+        def retrieve(item, target, duration, **options):
+            self.assertIsNone(duration)
+            if options.get("preflight"):
+                self.assertEqual(item["episode"], 2)
+                self.assertIsNone(target)
+                return "hls"
+            self.assertEqual(item["episode"], 1)
+            options["manifest_info"]["duration"] = 30
+            Path(target).write_bytes(b"source")
+            return target
+        result = {"format": "mp4", "width": 720, "height": 1280, "duration": 35,
+                  "source_duration": 30, "end_card_seconds": 5, "end_card_version": "series-promo-v1"}
+        with mock.patch.object(service, "retrieve", side_effect=retrieve) as download, \
+                mock.patch.object(service, "render", return_value=result) as render:
+            service.process(TEST_JOB, entry, None, 720)
+        row = self.row()
+        self.assertEqual(row["state"], "completed")
+        metadata = json.loads(row["metadata"])
+        self.assertTrue(service.valid_promotion_metadata(metadata))
+        self.assertEqual(download.call_count, 2)
+        self.assertEqual(render.call_args.kwargs, {"expected_duration": 30, "end_card_title": ENTRY["title"]})
+
+    def test_promotion_never_releases_video_without_playable_continuation(self):
+        entry = service.prepare_promotion({**ENTRY, "episode_count": 73})
+        self.seed(retries=0)
+        with mock.patch.object(service, "retrieve", side_effect=ValueError("private signed URL")), \
+                mock.patch.object(service, "render") as render:
+            service.process(TEST_JOB, entry, None, 720)
+        self.assertEqual(self.row()["state"], "failed")
+        self.assertEqual(json.loads(self.row()["metadata"]), {"error_code": "preflight_failed"})
+        render.assert_not_called()
+
     def test_handoff_media_supports_public_head_get_and_range(self):
         clip = service.output / (TEST_JOB + ".mp4")
         clip.write_bytes(b"synthetic-video-bytes")

@@ -20,12 +20,15 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from promotion import END_CARD_SECONDS, END_CARD_VERSION, POLICY, prepare_promotion, valid_promotion_metadata
+
 
 STAGING_ENVIRONMENT = "3302121d-3fdc-4a59-87c7-69daf1e3bc35"
 PAGE_ID = "1438745002661985"
 PUBLIC_ORIGIN = "https://video-worker-staging-2705e2ce.up.railway.app"
 CATALOG_URL = "https://www.zeoz.me/?category=AI+Dramas"
 INTERVAL_SECONDS = 1800
+PROMOTION_INTERVAL_SECONDS = 3600
 MAX_CLIP_BYTES = 100 * 1024**2
 MIN_CLIP_TTL = 600
 MAX_DELIVERY_ATTEMPTS = 3
@@ -53,19 +56,26 @@ class Config:
     interval_seconds: int = INTERVAL_SECONDS
     webhook_url: str = field(default="", repr=False)
     capability_secret: str = field(default="", repr=False)
+    policy: str = "sequential"
 
 
 def load_config(environ):
     staging = environ.get("RAILWAY_ENVIRONMENT_ID") == STAGING_ENVIRONMENT
+    policy = environ.get("AUTOMATION_PUBLISHER_POLICY", "sequential")
+    if policy not in ("sequential", POLICY):
+        raise PublisherError("publisher_policy_invalid")
+    interval = PROMOTION_INTERVAL_SECONDS if policy == POLICY else INTERVAL_SECONDS
+    if environ.get("AUTOMATION_PUBLISHER_INTERVAL_SECONDS", str(interval)) != str(interval):
+        raise PublisherError("publisher_schedule_invalid")
     if environ.get("AUTOMATION_PUBLISHER_ENABLED", "false") != "true":
-        return Config(staging=staging)
+        return Config(staging=staging, interval_seconds=interval, policy=policy)
     if not staging:
         raise PublisherError("publisher_environment_invalid")
     try:
         start = int(environ.get("AUTOMATION_PUBLISHER_START_AT", ""))
     except (TypeError, ValueError):
         raise PublisherError("publisher_schedule_invalid") from None
-    if start <= 0 or environ.get("AUTOMATION_PUBLISHER_INTERVAL_SECONDS") != "1800":
+    if start <= 0 or environ.get("AUTOMATION_PUBLISHER_INTERVAL_SECONDS") != str(interval):
         raise PublisherError("publisher_schedule_invalid")
     hook = environ.get("AUTOMATION_PUBLISHER_WEBHOOK_URL", "")
     try:
@@ -83,7 +93,7 @@ def load_config(environ):
     if (not isinstance(secret, str) or not 32 <= len(secret) <= 4096 or
             not all(33 <= ord(char) <= 126 for char in secret)):
         raise PublisherError("publisher_secret_invalid")
-    return Config(True, True, start, INTERVAL_SECONDS, hook, secret)
+    return Config(True, True, start, interval, hook, secret, policy)
 
 
 def init_schema(connection):
@@ -123,6 +133,12 @@ def init_schema(connection):
         kind TEXT NOT NULL CHECK(kind IN ('source','title')), identity_sha256 TEXT NOT NULL,
         series_id TEXT NOT NULL, reserved_at INTEGER NOT NULL,
         PRIMARY KEY(kind,identity_sha256))""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS publisher_schedules (
+        schedule_key TEXT PRIMARY KEY, policy TEXT NOT NULL,
+        interval_seconds INTEGER NOT NULL, start_at INTEGER NOT NULL,
+        next_due_at INTEGER NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS publisher_policy_migrations (
+        policy TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)""")
     _backfill(connection, int(time.time()))
 
 
@@ -136,9 +152,32 @@ def _now(value):
 def current_slot(config, now):
     if not config.enabled or not config.staging or now < config.start_at:
         return None
-    index = (now - config.start_at) // INTERVAL_SECONDS
-    schedule = hashlib.sha256(("interval:1800:" + str(config.start_at)).encode()).hexdigest()[:16]
-    return schedule + ":" + str(index), config.start_at + index * INTERVAL_SECONDS
+    expected = PROMOTION_INTERVAL_SECONDS if config.policy == POLICY else INTERVAL_SECONDS
+    if config.policy not in ("sequential", POLICY) or config.interval_seconds != expected:
+        raise PublisherError("publisher_schedule_invalid")
+    index = (now - config.start_at) // config.interval_seconds
+    return _schedule_key(config) + ":" + str(index), config.start_at + index * config.interval_seconds
+
+
+def _schedule_key(config):
+    # Preserve existing sequential slot IDs. The explicit promotion policy uses
+    # its own namespace, so an old 30-minute slot can never become a new claim.
+    prefix = "policy:" + config.policy + ":" if config.policy == POLICY else ""
+    return hashlib.sha256((prefix + "interval:" + str(config.interval_seconds) + ":" + str(config.start_at)).encode()).hexdigest()[:16]
+
+
+def _schedule_waiting(connection, config, now):
+    if config.policy != POLICY:
+        return False
+    row = connection.execute("SELECT next_due_at FROM publisher_schedules WHERE schedule_key=?", (_schedule_key(config),)).fetchone()
+    return bool(row and row[0] > now)
+
+
+def _consume_schedule(connection, config, now):
+    if config.policy == POLICY:
+        connection.execute("""INSERT INTO publisher_schedules VALUES(?,?,?,?,?)
+            ON CONFLICT(schedule_key) DO UPDATE SET next_due_at=MAX(next_due_at,excluded.next_due_at)""",
+            (_schedule_key(config), config.policy, config.interval_seconds, config.start_at, now + config.interval_seconds))
 
 
 def _dict(value):
@@ -230,7 +269,73 @@ def _backfill(connection, now):
         connection.execute("UPDATE publisher_series SET state='active',updated_at=? WHERE series_id=? AND state='waiting'", (now, seed))
 
 
-def _approved_entries(raw):
+def migrate_policy(db_factory, config, now=None):
+    """Retire unclaimed legacy work; keep receipts and uncertain claims reserved.
+
+    Paused promotion series are holds, not an invitation to retry their episode.
+    Their source/title identities and episode rows remain reserved permanently.
+    Other series may proceed, while only one series may be actively exported.
+    """
+    if not config.staging or config.policy != POLICY:
+        return {"policy": config.policy, "applied": False}
+    if config.interval_seconds != PROMOTION_INTERVAL_SECONDS:
+        raise PublisherError("publisher_schedule_invalid")
+    current = _now(now)
+    report = {"policy": POLICY, "applied": True, "retired_slots": 0,
+              "retired_deliveries": 0, "completed_series": 0}
+    with closing(db_factory()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not connection.execute("SELECT 1 FROM publisher_policy_migrations WHERE policy=?", (POLICY,)).fetchone():
+            connection.execute("DROP INDEX IF EXISTS publisher_one_active_series")
+            connection.execute("CREATE UNIQUE INDEX publisher_one_active_series ON publisher_series((1)) WHERE state='active'")
+            connection.execute("INSERT INTO publisher_policy_migrations VALUES(?,?)", (POLICY, current))
+        rows = connection.execute("""SELECT s.slot_key,s.job_id,j.entry_json,s.episode
+            FROM publisher_slots s JOIN jobs j ON j.id=s.job_id
+            WHERE s.state IN ('exporting','ready') OR EXISTS
+                (SELECT 1 FROM publisher_deliveries d WHERE d.slot_key=s.slot_key AND d.state='ready')""").fetchall()
+        for slot_key, job_id, original, episode in rows:
+            if _dict(original).get("publication_policy") == POLICY and episode == 1:
+                continue
+            # A claim is the irreversible boundary: neither migration nor a
+            # timeout may clear it or schedule a replacement upload.
+            if connection.execute("SELECT 1 FROM publisher_deliveries WHERE job_id=? AND state IN ('claimed','published')", (job_id,)).fetchone():
+                continue
+            if connection.execute("SELECT 1 FROM publisher_episodes WHERE job_id=? AND state IN ('claimed','published')", (job_id,)).fetchone():
+                continue
+            report["retired_deliveries"] += connection.execute("""UPDATE publisher_deliveries
+                SET state='expired',last_result='publisher_policy_changed',send_lease_until=0
+                WHERE job_id=? AND state='ready'""", (job_id,)).rowcount
+            report["retired_slots"] += connection.execute("""UPDATE publisher_slots
+                SET state='expired',error_code='publisher_policy_changed'
+                WHERE slot_key=? AND state IN ('exporting','ready')""", (slot_key,)).rowcount
+            connection.execute("UPDATE publisher_episodes SET state='expired' WHERE job_id=? AND state IN ('exporting','ready')", (job_id,))
+        for series_id, state, pause_reason, original in connection.execute(
+                "SELECT series_id,state,pause_reason,entry_json FROM publisher_series").fetchall():
+            uncertain = (pause_reason == "publisher_awaiting_receipt" or
+                         connection.execute("SELECT 1 FROM publisher_deliveries WHERE series_id=? AND state='claimed'", (series_id,)).fetchone() or
+                         connection.execute("SELECT 1 FROM publisher_episodes WHERE series_id=? AND state='claimed'", (series_id,)).fetchone())
+            if uncertain:
+                if state != "paused" or pause_reason != "publisher_awaiting_receipt":
+                    connection.execute("UPDATE publisher_series SET state='paused',pause_reason='publisher_awaiting_receipt',updated_at=? WHERE series_id=?", (current, series_id))
+                continue
+            published_first = connection.execute("SELECT 1 FROM publisher_episodes WHERE series_id=? AND episode=1 AND state='published'", (series_id,)).fetchone()
+            if published_first:
+                if state != "completed":
+                    connection.execute("UPDATE publisher_series SET state='completed',pause_reason=NULL,next_episode=MAX(next_episode,2),updated_at=? WHERE series_id=?", (current, series_id))
+                    report["completed_series"] += 1
+                continue
+            if _dict(original).get("publication_policy") == POLICY or state == "completed":
+                continue
+            reserved = connection.execute("SELECT 1 FROM publisher_episodes WHERE series_id=? LIMIT 1", (series_id,)).fetchone()
+            if reserved:
+                connection.execute("UPDATE publisher_series SET state='paused',pause_reason='publisher_policy_reserved',updated_at=? WHERE series_id=?", (current, series_id))
+            elif state in ("active", "paused"):
+                # A historic 60-second preview has no full-episode reservation.
+                connection.execute("UPDATE publisher_series SET state='waiting',pause_reason=NULL,next_episode=1,updated_at=? WHERE series_id=?", (current, series_id))
+    return report
+
+
+def _approved_entries(raw, policy="sequential"):
     if not isinstance(raw, list) or len(raw) > 500:
         raise PublisherError("publisher_catalog_invalid")
     result = []
@@ -246,6 +351,11 @@ def _approved_entries(raw):
                 type(entry.get("episode_count")) is not int or not 1 <= entry["episode_count"] <= 1000):
             continue
         value = {key: entry[key] for key in ("approved", "drama_id", "source_drama_id", "title", "episode", "episode_count", "watch_url", "description", "lang") if key in entry}
+        if policy == POLICY:
+            try:
+                value = prepare_promotion(value)
+            except (TypeError, ValueError):
+                continue
         if len(json.dumps(value).encode()) <= 8192:
             result.append(value)
     return result
@@ -276,17 +386,32 @@ def _authenticated(row, capability, purpose, now):
                 hmac.compare_digest(row[purpose + "_sha256"], _hash(capability)))
 
 
-def _clip_info(output_dir, job_id, metadata):
+def _clip_info(output_dir, job_id, metadata, config, entry):
     if not IDENTIFIER.fullmatch(job_id):
         raise PublisherError("publisher_clip_invalid")
     duration = metadata.get("duration")
     if (metadata.get("format") != "mp4" or metadata.get("width") != 720 or
             metadata.get("height") != 1280 or type(duration) not in (int, float) or
-            not math.isfinite(duration) or not 0 < duration <= 901 or metadata.get("full_episode") is not True or
+            not math.isfinite(duration) or not 0 < duration <= (906 if config.policy == POLICY else 901) or metadata.get("full_episode") is not True or
             not isinstance(metadata.get("title"), str) or not metadata["title"].strip() or
             len(metadata["title"]) > 200 or type(metadata.get("episode")) is not int or
             type(metadata.get("episode_count")) is not int or not 1 <= metadata["episode"] <= metadata["episode_count"] <= 1000):
         raise PublisherError("publisher_clip_invalid")
+    if config.policy == POLICY:
+        try:
+            expected = prepare_promotion(entry)
+        except (TypeError, ValueError):
+            raise PublisherError("publisher_policy_mismatch") from None
+        if (not valid_promotion_metadata(metadata) or
+                metadata.get("continuation_preflight_passed") is not True or
+                entry.get("publication_policy") != POLICY or
+                (metadata.get("source_drama_id") or metadata.get("drama_id")) !=
+                (expected.get("source_drama_id") or expected.get("drama_id")) or
+                metadata.get("continuation_url") != expected["continuation_url"] or
+                metadata.get("episode_count") != expected["episode_count"]):
+            raise PublisherError("publisher_policy_mismatch")
+    elif metadata.get("publication_policy", "sequential") != "sequential":
+        raise PublisherError("publisher_policy_mismatch")
     try:
         output = pathlib.Path(output_dir).resolve(strict=True)
         path = output / (job_id + ".mp4")
@@ -313,10 +438,10 @@ def _clip_info(output_dir, job_id, metadata):
 def _reconcile(db_factory, output_dir, config, now):
     with closing(db_factory()) as connection:
         rows = connection.execute("""SELECT s.slot_key,j.id,j.state,j.metadata,j.expires,j.token,j.post,
-            s.series_id,s.episode,p.episode_count,p.next_episode
+            s.series_id,s.episode,p.episode_count,p.next_episode,j.entry_json
             FROM publisher_slots s JOIN jobs j ON j.id=s.job_id
-            JOIN publisher_series p ON p.series_id=s.series_id WHERE s.state='exporting'""").fetchall()
-    for slot_key, job_id, state, raw_metadata, expires, token, post, series_id, episode, count, cursor in rows:
+            JOIN publisher_series p ON p.series_id=s.series_id WHERE s.state='exporting' AND p.state='active'""").fetchall()
+    for slot_key, job_id, state, raw_metadata, expires, token, post, series_id, episode, count, cursor, original in rows:
         if state in ("queued", "processing"):
             continue
         failure = None
@@ -329,7 +454,7 @@ def _reconcile(db_factory, output_dir, config, now):
                 metadata = _dict(raw_metadata)
                 if metadata.get("episode") != episode or metadata.get("episode_count") != count or cursor != episode:
                     raise PublisherError("publisher_episode_mismatch")
-                size, digest = _clip_info(output_dir, job_id, metadata)
+                size, digest = _clip_info(output_dir, job_id, metadata, config, _dict(original))
             except PublisherError as error:
                 failure = error.code
         with closing(db_factory()) as connection, connection:
@@ -413,22 +538,26 @@ def _deliver(db_factory, config, now):
 
 def tick(db_factory, catalog_fn, submit_export, output_dir, public_base, config, now=None):
     current = _now(now)
+    if config.staging and config.policy == POLICY:
+        migrate_policy(db_factory, config, current)
     if not config.enabled or not config.staging:
-        return {"enabled": False, "action": "disabled"}
+        return {"enabled": False, "policy": config.policy, "action": "disabled"}
     if public_base.rstrip("/") != PUBLIC_ORIGIN:
         raise PublisherError("publisher_origin_invalid")
     _reconcile(db_factory, output_dir, config, current)
     delivered = _deliver(db_factory, config, current)
     due = current_slot(config, current)
-    report = {"enabled": True, "action": "idle", **(delivered or {})}
+    report = {"enabled": True, "policy": config.policy, "action": "idle", **(delivered or {})}
     if due is None:
         return report
     slot_key, scheduled = due
+    active_states = "state='active'" if config.policy == POLICY else "state IN ('active','paused')"
     with closing(db_factory()) as connection:
-        if connection.execute("SELECT 1 FROM publisher_slots WHERE slot_key=?", (slot_key,)).fetchone():
+        if (_schedule_waiting(connection, config, current) or
+                connection.execute("SELECT 1 FROM publisher_slots WHERE slot_key=?", (slot_key,)).fetchone()):
             return report
         busy = bool(connection.execute("SELECT 1 FROM jobs WHERE state IN ('queued','processing') LIMIT 1").fetchone())
-        cursor = connection.execute("SELECT * FROM publisher_series WHERE state IN ('active','paused') LIMIT 1")
+        cursor = connection.execute("SELECT * FROM publisher_series WHERE " + active_states + " LIMIT 1")
         value = cursor.fetchone()
         series = dict(zip([column[0] for column in cursor.description], value)) if value else None
         pending = bool(series and connection.execute("SELECT 1 FROM publisher_episodes WHERE series_id=? AND episode=?", (series["series_id"], series["next_episode"])).fetchone())
@@ -437,24 +566,37 @@ def tick(db_factory, catalog_fn, submit_export, output_dir, public_base, config,
     entries = []
     if not busy and not pending:
         try:
-            entries = _approved_entries(catalog_fn(series["source_id"]) if series else catalog_fn())
+            entries = _approved_entries(catalog_fn(series["source_id"]) if series else catalog_fn(), config.policy)
         except Exception:
             if series:
                 with closing(db_factory()) as connection, connection:
                     connection.execute("UPDATE publisher_series SET state='paused',pause_reason='publisher_catalog_unavailable',updated_at=? WHERE series_id=? AND state='active'", (current, series["series_id"]))
                 return {**report, "action": "paused", "error_code": "publisher_catalog_unavailable", "series_id": series["series_id"]}
+            if config.policy == POLICY:
+                # A catalog outage consumes this hour just like an empty page;
+                # process restarts must not turn discovery into a retry loop.
+                with closing(db_factory()) as connection, connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    if (_schedule_waiting(connection, config, current) or
+                            connection.execute("SELECT 1 FROM publisher_slots WHERE slot_key=?", (slot_key,)).fetchone()):
+                        return report
+                    connection.execute("INSERT INTO publisher_slots(slot_key,scheduled_at,state,error_code,created_at) VALUES(?,?,'failed','publisher_catalog_unavailable',?)", (slot_key, scheduled, current))
+                    _consume_schedule(connection, config, current)
+                return {**report, "action": "failed", "error_code": "publisher_catalog_unavailable", "slot_key": slot_key}
             raise PublisherError("publisher_catalog_unavailable") from None
     selected_entry, job_id = None, None
     with closing(db_factory()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        if connection.execute("SELECT 1 FROM publisher_slots WHERE slot_key=?", (slot_key,)).fetchone():
+        if (_schedule_waiting(connection, config, current) or
+                connection.execute("SELECT 1 FROM publisher_slots WHERE slot_key=?", (slot_key,)).fetchone()):
             return report
         busy = bool(connection.execute("SELECT 1 FROM jobs WHERE state IN ('queued','processing') LIMIT 1").fetchone())
         if busy or pending:
             reason = "publisher_export_busy" if busy else "publisher_episode_pending"
             connection.execute("INSERT INTO publisher_slots(slot_key,scheduled_at,state,error_code,created_at) VALUES(?,?,'skipped',?,?)", (slot_key, scheduled, reason, current))
+            _consume_schedule(connection, config, current)
             return {**report, "action": "skipped", "reason": reason, "slot_key": slot_key}
-        active = connection.execute("SELECT series_id,state,next_episode,episode_count,source_id FROM publisher_series WHERE state IN ('active','paused')").fetchone()
+        active = connection.execute("SELECT series_id,state,next_episode,episode_count,source_id FROM publisher_series WHERE " + active_states).fetchone()
         if series:
             if not active or active[0] != series["series_id"] or active[1] != "active" or active[2] != series["next_episode"]:
                 return {**report, "action": "idle"}
@@ -464,10 +606,13 @@ def tick(db_factory, catalog_fn, submit_export, output_dir, public_base, config,
                 reason = "publisher_series_unavailable" if entry is None else "publisher_episode_count_changed"
                 connection.execute("UPDATE publisher_series SET state='paused',pause_reason=?,updated_at=? WHERE series_id=? AND state='active'", (reason, current, active[0]))
                 connection.execute("INSERT INTO publisher_slots(slot_key,scheduled_at,state,error_code,created_at,series_id) VALUES(?,?,'failed',?,?,?)", (slot_key, scheduled, reason, current, active[0]))
+                _consume_schedule(connection, config, current)
                 return {**report, "action": "paused", "error_code": reason, "series_id": active[0]}
             series_id, episode = active[0], active[2]
             selected_entry = {**entry, "drama_id": active[4], "source_drama_id": active[4], "episode": episode, "full_episode": True}
-            connection.execute("UPDATE publisher_series SET episode_count=?,entry_json=?,title=?,updated_at=? WHERE series_id=?", (entry["episode_count"], json.dumps(entry), entry["title"], current, series_id))
+            if config.policy == POLICY:
+                selected_entry = prepare_promotion(selected_entry)
+            connection.execute("UPDATE publisher_series SET episode_count=?,entry_json=?,title=?,updated_at=? WHERE series_id=?", (entry["episode_count"], json.dumps(selected_entry), entry["title"], current, series_id))
         else:
             if active:
                 return report
@@ -477,15 +622,20 @@ def tick(db_factory, catalog_fn, submit_export, output_dir, public_base, config,
                     continue
                 series_id = _ensure_series(connection, entry, current)
                 stored = connection.execute("SELECT source_id,next_episode FROM publisher_series WHERE series_id=?", (series_id,)).fetchone()
-                episode = stored[1]
+                episode = 1 if config.policy == POLICY else stored[1]
                 if episode > entry["episode_count"]:
                     continue
+                if config.policy == POLICY and connection.execute("SELECT 1 FROM publisher_episodes WHERE series_id=? AND episode=1", (series_id,)).fetchone():
+                    continue
                 selected_entry = {**entry, "drama_id": stored[0], "source_drama_id": stored[0], "episode": episode, "full_episode": True}
-                connection.execute("UPDATE publisher_series SET state='active',episode_count=?,entry_json=?,title=?,updated_at=? WHERE series_id=? AND state='waiting'", (entry["episode_count"], json.dumps(entry), entry["title"], current, series_id))
+                if config.policy == POLICY:
+                    selected_entry = prepare_promotion(selected_entry)
+                connection.execute("UPDATE publisher_series SET state='active',next_episode=?,episode_count=?,entry_json=?,title=?,updated_at=? WHERE series_id=? AND state='waiting'", (episode, entry["episode_count"], json.dumps(selected_entry), entry["title"], current, series_id))
                 break
         if selected_entry is None:
             reason = "publisher_no_eligible_drama"
             connection.execute("INSERT INTO publisher_slots(slot_key,scheduled_at,state,error_code,created_at) VALUES(?,?,'skipped',?,?)", (slot_key, scheduled, reason, current))
+            _consume_schedule(connection, config, current)
             return {**report, "action": "skipped", "reason": reason, "slot_key": slot_key}
         if connection.execute("SELECT 1 FROM publisher_episodes WHERE series_id=? AND episode=?", (series_id, episode)).fetchone():
             return {**report, "action": "idle"}
@@ -494,6 +644,7 @@ def tick(db_factory, catalog_fn, submit_export, output_dir, public_base, config,
         connection.execute("INSERT INTO jobs(id,drama,state,metadata,entry_json) VALUES(?,?,'queued','{}',?)", (job_id, reservation, json.dumps(selected_entry)))
         connection.execute("INSERT INTO publisher_slots(slot_key,scheduled_at,job_id,state,created_at,series_id,episode) VALUES(?,?,?,'exporting',?,?,?)", (slot_key, scheduled, job_id, current, series_id, episode))
         connection.execute("INSERT INTO publisher_episodes(series_id,episode,job_id,state,created_at) VALUES(?,?,?,'exporting',?)", (series_id, episode, job_id, current))
+        _consume_schedule(connection, config, current)
     try:
         submit_export(job_id, selected_entry)
     except Exception:
@@ -523,6 +674,8 @@ def claim(db_factory, output_dir, public_base, config, body, now=None):
         return {"error": "invalid_body"}, 400
     if public_base.rstrip("/") != PUBLIC_ORIGIN:
         return {"error": "publisher_origin_invalid"}, 503
+    if config.policy == POLICY:
+        migrate_policy(db_factory, config, current)
     with closing(db_factory()) as connection:
         row = _row(connection, body["delivery_id"])
         if not _authenticated(row, body["capability"], "claim", current):
@@ -532,14 +685,14 @@ def claim(db_factory, output_dir, public_base, config, body, now=None):
         series = connection.execute("SELECT state,next_episode FROM publisher_series WHERE series_id=?", (row["series_id"],)).fetchone()
         if not series or series[0] != "active" or series[1] != row["episode"]:
             return {"error": "series_paused"}, 409
-        job = connection.execute("SELECT state,metadata,expires,token,post FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+        job = connection.execute("SELECT state,metadata,expires,token,post,entry_json FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
     if (job is None or job[0] != "completed" or type(job[2]) is not int or
             job[2] < current + MIN_CLIP_TTL or job[4] is not None or
             not isinstance(job[3], str) or not TOKEN.fullmatch(job[3])):
         return {"error": "clip_not_ready"}, 409
     metadata = _dict(job[1])
     try:
-        size, digest = _clip_info(output_dir, row["job_id"], metadata)
+        size, digest = _clip_info(output_dir, row["job_id"], metadata, config, _dict(job[5]))
     except PublisherError:
         return {"error": "clip_not_ready"}, 409
     if size != row["file_bytes"] or not hmac.compare_digest(digest, row["file_sha256"]):
@@ -564,8 +717,16 @@ def claim(db_factory, output_dir, public_base, config, body, now=None):
         connection.execute("UPDATE publisher_series SET state='paused',pause_reason='publisher_awaiting_receipt',updated_at=? WHERE series_id=? AND state='active'", (current, row["series_id"]))
     suffix = " | Episode " + str(row["episode"])
     title = " ".join(metadata["title"].split())[:180 - len(suffix)] + suffix
+    promotion = {}
+    description = title + "\n\nWatch more dramas on ZeoStream:\n" + CATALOG_URL + "\n\n#ZeoStream #ShortDrama"
+    if config.policy == POLICY:
+        promotion = {"publication_policy": POLICY, "episode": 1,
+                     "source_drama_id": metadata.get("source_drama_id") or metadata["drama_id"],
+                     "continuation_url": metadata["continuation_url"],
+                     "end_card_version": END_CARD_VERSION, "end_card_seconds": END_CARD_SECONDS}
+        description = title + "\n\nContinue watching this series on ZeoStream:\n" + metadata["continuation_url"] + "\n\n#ZeoStream #ShortDrama"
     return {"delivery_id": row["delivery_id"], "job_id": row["job_id"], "page_id": PAGE_ID,
-            "title": title, "description": title + "\n\nWatch more dramas on ZeoStream:\n" + CATALOG_URL + "\n\n#ZeoStream #ShortDrama",
+            "title": title, "description": description, **promotion,
             "video_url": PUBLIC_ORIGIN + "/clips/" + row["job_id"] + "/" + job[3],
             "expires": job[2], "receipt_capability": receipt_capability, "publish_allowed": True}, 200
 
@@ -591,7 +752,7 @@ def complete(db_factory, config, body, now=None):
                 return {"error": "not_claimed"}, 409
             series = connection.execute("SELECT state,pause_reason,next_episode,episode_count FROM publisher_series WHERE series_id=?", (row["series_id"],)).fetchone()
             episode = connection.execute("SELECT state FROM publisher_episodes WHERE series_id=? AND episode=? AND job_id=?", (row["series_id"], row["episode"], row["job_id"])).fetchone()
-            job = connection.execute("SELECT state,post FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+            job = connection.execute("SELECT state,post,entry_json FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
             if (not series or series[0] != "paused" or series[1] != "publisher_awaiting_receipt" or
                     series[2] != row["episode"] or type(series[3]) is not int or row["episode"] > series[3] or
                     not episode or episode[0] != "claimed" or not job or job[0] not in ("completed", "expired") or job[1] is not None):
@@ -601,7 +762,9 @@ def complete(db_factory, config, body, now=None):
             connection.execute("UPDATE publisher_episodes SET state='published',video_id=?,completed_at=? WHERE job_id=? AND state='claimed'", (body["video_id"], current, row["job_id"]))
             connection.execute("UPDATE jobs SET state='published',post=? WHERE id=? AND state IN ('completed','expired') AND post IS NULL", (body["video_id"], row["job_id"]))
             next_episode = row["episode"] + 1
-            connection.execute("UPDATE publisher_series SET next_episode=?,state=?,pause_reason=NULL,updated_at=? WHERE series_id=?", (next_episode, "completed" if next_episode > series[3] else "active", current, row["series_id"]))
+            first_only = (config.policy == POLICY or _dict(job[2]).get("publication_policy") == POLICY or
+                          connection.execute("SELECT 1 FROM publisher_policy_migrations WHERE policy=?", (POLICY,)).fetchone())
+            connection.execute("UPDATE publisher_series SET next_episode=?,state=?,pause_reason=NULL,updated_at=? WHERE series_id=?", (next_episode, "completed" if first_only or next_episode > series[3] else "active", current, row["series_id"]))
             return {"status": "published", "video_id": body["video_id"], "idempotent": False}, 200
     except sqlite3.IntegrityError:
         return {"error": "receipt_conflict"}, 409
@@ -610,11 +773,15 @@ def complete(db_factory, config, body, now=None):
 def status(db_factory, config, now=None):
     current = _now(now)
     summary = {"enabled": config.enabled and config.staging, "valid_config": config.staging,
-               "page_id": PAGE_ID, "interval_seconds": INTERVAL_SECONDS, "next_due_at": None}
+               "page_id": PAGE_ID, "policy": config.policy, "interval_seconds": config.interval_seconds,
+               "end_card_version": END_CARD_VERSION if config.policy == POLICY else None,
+               "end_card_seconds": END_CARD_SECONDS if config.policy == POLICY else 0, "next_due_at": None}
     with closing(db_factory()) as connection:
         summary["slots"] = {state: count for state, count in connection.execute("SELECT state,COUNT(*) FROM publisher_slots GROUP BY state") if state in SLOT_STATES}
         summary["deliveries"] = {state: count for state, count in connection.execute("SELECT state,COUNT(*) FROM publisher_deliveries GROUP BY state") if state in DELIVERY_STATES}
-        series = connection.execute("SELECT series_id,state,next_episode,episode_count,pause_reason FROM publisher_series WHERE state IN ('active','paused') LIMIT 1").fetchone()
+        summary["held_series"] = connection.execute("SELECT COUNT(*) FROM publisher_series WHERE state='paused'").fetchone()[0]
+        active_states = "state='active'" if config.policy == POLICY else "state IN ('active','paused')"
+        series = connection.execute("SELECT series_id,state,next_episode,episode_count,pause_reason FROM publisher_series WHERE " + active_states + " LIMIT 1").fetchone()
         if series:
             summary["series"] = {"series_id": series[0], "state": series[1], "next_episode": series[2], "episode_count": series[3], "pause_reason": series[4]}
         row = connection.execute("SELECT slot_key,job_id,state,scheduled_at,error_code FROM publisher_slots ORDER BY scheduled_at DESC LIMIT 1").fetchone()
@@ -628,5 +795,6 @@ def status(db_factory, config, now=None):
             if due is None:
                 summary["next_due_at"] = config.start_at
             else:
-                summary["next_due_at"] = due[1] + (INTERVAL_SECONDS if connection.execute("SELECT 1 FROM publisher_slots WHERE slot_key=?", (due[0],)).fetchone() else 0)
+                saved = connection.execute("SELECT next_due_at FROM publisher_schedules WHERE schedule_key=?", (_schedule_key(config),)).fetchone() if config.policy == POLICY else None
+                summary["next_due_at"] = saved[0] if saved else due[1] + (config.interval_seconds if connection.execute("SELECT 1 FROM publisher_slots WHERE slot_key=?", (due[0],)).fetchone() else 0)
     return summary

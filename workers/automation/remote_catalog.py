@@ -15,6 +15,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from media import MediaError, NoRedirect, can_retry_with_backup, http_diagnostics
 from media_sources import BACKUP_ORIGIN, SourceConfigError, configurations
+from promotion import watch_url
 
 
 MAX_BYTES = 96 * 1024
@@ -41,7 +42,7 @@ def normalize_item(raw):
     episode, title, count = raw.get("episode"), raw.get("title"), raw.get("episode_count")
     if (not isinstance(drama, str) or not SOURCE_ID.fullmatch(drama) or
             not isinstance(source, str) or not SOURCE_ID.fullmatch(source) or
-            type(episode) is not int or not 1 <= episode <= 10000 or
+            type(episode) is not int or not 1 <= episode <= 1000 or
             not isinstance(title, str) or not 1 <= len(title.strip()) <= 240 or
             any(ord(char) < 32 for char in title) or
             type(count) is not int or not 1 <= count <= 1000 or episode > count):
@@ -49,7 +50,7 @@ def normalize_item(raw):
     # Never forward provider streams, firstVideo, arbitrary URLs, local paths,
     # or caller-controlled caption instructions into the publishing pipeline.
     item = {"approved": True, "drama_id": drama, "title": title.strip(),
-            "episode": episode, "episode_count": count, "watch_url": CATALOG_URL}
+            "episode": episode, "episode_count": count, "watch_url": watch_url(source, episode)}
     if source != drama:
         item["source_drama_id"] = source
     return item
