@@ -5,6 +5,8 @@ from flask import Flask, request, jsonify, send_from_directory
 from render import render
 from media import MediaError, retrieve
 import facebook_handoff
+import recurring_publisher
+from remote_catalog import CatalogError, fetch_catalog
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16384
@@ -35,8 +37,13 @@ with db() as c:
         c.execute("ALTER TABLE jobs ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0")
     if "refreshes" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
         c.execute("ALTER TABLE jobs ADD COLUMN refreshes INTEGER NOT NULL DEFAULT 0")
+    if "entry_json" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
+        c.execute("ALTER TABLE jobs ADD COLUMN entry_json TEXT NOT NULL DEFAULT '{}'")
     c.execute("UPDATE jobs SET state='failed' WHERE state IN ('queued','processing')")
     facebook_handoff.init_schema(c)
+    recurring_publisher.init_schema(c)
+    c.execute("CREATE TABLE IF NOT EXISTS publisher_catalog_cursor (id INTEGER PRIMARY KEY CHECK(id=1), page INTEGER NOT NULL)")
+    c.execute("INSERT OR IGNORE INTO publisher_catalog_cursor(id,page) VALUES(1,1)")
 
 # This narrowly scoped, operator-configured handoff never performs a Facebook
 # request or exposes a control credential. Repeated startup cannot reserve a
@@ -55,6 +62,38 @@ def catalog():
     path = root / "approved.json"
     entries = json.loads(path.read_text()) if path.exists() else json.loads(os.getenv("AUTOMATION_APPROVED_CATALOG", "[]"))
     return [e for e in entries if e.get("approved") is True]
+
+
+def recurring_catalog(active_source_id=None):
+    # A persistent rotating page gives later titles a chance while each slot
+    # performs only one bounded catalog request. The source API revalidates
+    # approval and playback before every retrieval.
+    with db() as c:
+        page = c.execute("SELECT page FROM publisher_catalog_cursor WHERE id=1").fetchone()[0]
+    try:
+        response = fetch_catalog(1 if active_source_id else page, source_id=active_source_id)
+    except CatalogError as exc:
+        app.logger.warning("publisher diagnostic=%s", exc.code)
+        raise
+    except MediaError as exc:
+        app.logger.warning("publisher diagnostic=%s", json.dumps(failure_payload("catalog", exc), sort_keys=True))
+        raise
+    if not active_source_id:
+        with db() as c:
+            c.execute("UPDATE publisher_catalog_cursor SET page=? WHERE id=1", (response["next_page"] or 1,))
+    return response["items"]
+
+
+def entry_for_job(row, episode):
+    # A live feed is mutable. Preserve the approved selection for retries;
+    # possession of this snapshot never overrides source-side approval.
+    try:
+        entry = json.loads(row["entry_json"])
+        if isinstance(entry, dict) and entry.get("approved") is True and entry.get("episode") == episode:
+            return entry
+    except (TypeError, ValueError):
+        pass
+    return next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == episode), None)
 
 def cleanup():
     with db() as c:
@@ -102,11 +141,12 @@ def process(job, entry, duration, width):
     stage = 'prepare'
     try:
         with db() as c:
-            c.execute("UPDATE jobs SET state='processing' WHERE id=?", (job,))
+            c.execute("UPDATE jobs SET state='processing',entry_json=? WHERE id=?", (json.dumps(entry), job))
         cleanup()
         if shutil.disk_usage(root).free < 250 * 1024**2:
             raise ValueError("Insufficient disk space")
         with tempfile.TemporaryDirectory(dir=root) as tmp:
+            manifest_info = {}
             if entry.get("file"):
                 source = (media / entry["file"]).resolve(strict=True)
                 if not source.is_relative_to(media) or not source.is_file():
@@ -114,10 +154,10 @@ def process(job, entry, duration, width):
             else:
                 source = pathlib.Path(tmp) / "source.media"
                 stage = 'retrieve'
-                source = retrieve(entry, source, duration)
+                source = retrieve(entry, source, duration, manifest_info=manifest_info) if entry.get("full_episode") is True else retrieve(entry, source, duration)
             stage = 'render'
-            result = render(source, output / (job + ".mp4"), duration, width)
-        metadata = {k: entry[k] for k in ("drama_id","source_drama_id","title","episode","watch_url","description") if k in entry}
+            result = render(source, output / (job + ".mp4"), duration, width, expected_duration=manifest_info.get("duration")) if entry.get("full_episode") is True else render(source, output / (job + ".mp4"), duration, width)
+        metadata = {k: entry[k] for k in ("drama_id","source_drama_id","title","episode","episode_count","full_episode","watch_url","description") if k in entry}
         metadata.update(result)
         with db() as c:
             c.execute("UPDATE jobs SET state='completed', metadata=?, token=?, expires=? WHERE id=?",
@@ -128,6 +168,63 @@ def process(job, entry, duration, width):
         (output / (job + ".mp4")).unlink(missing_ok=True)
         with db() as c:
             c.execute("UPDATE jobs SET state='failed',metadata=? WHERE id=?", (json.dumps(failure),job))
+
+
+def publisher_loop():
+    last_report = None
+    while True:
+        try:
+            config = recurring_publisher.load_config(os.environ)
+            report = recurring_publisher.tick(
+                db, recurring_catalog,
+                lambda job, entry: pool.submit(process, job, entry, None if entry.get("full_episode") is True else 60, 720),
+                output, base, config,
+            )
+            if report != last_report:
+                print(json.dumps({"event": "recurring_publisher", **report}, sort_keys=True), flush=True)
+                last_report = report
+        except recurring_publisher.PublisherError as exc:
+            report = {"status": "configuration_failed", "error_code": exc.code}
+            if report != last_report:
+                print(json.dumps({"event": "recurring_publisher", **report}, sort_keys=True), flush=True)
+                last_report = report
+        except Exception:
+            # Never include exception repr: it may contain a signed URL.
+            print(json.dumps({"event": "recurring_publisher", "status": "failed", "error_code": "publisher_internal_error"}), flush=True)
+        time.sleep(15)
+
+
+threading.Thread(target=publisher_loop, daemon=True).start()
+
+
+@app.get("/publisher/health")
+def publisher_health():
+    try:
+        config = recurring_publisher.load_config(os.environ)
+        result = recurring_publisher.status(db, config)
+    except recurring_publisher.PublisherError:
+        return jsonify(status="configuration_failed", enabled=False), 503
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.post("/publisher/<action>")
+def publisher_action(action):
+    try:
+        config = recurring_publisher.load_config(os.environ)
+        body = request.get_json(silent=True)
+        if action == "claim":
+            result, status = recurring_publisher.claim(db, output, base, config, body)
+        elif action == "complete":
+            result, status = recurring_publisher.complete(db, config, body)
+        else:
+            return jsonify(error="not_found"), 404
+    except recurring_publisher.PublisherError:
+        return jsonify(error="publisher_unavailable"), 503
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, status
 
 @app.post("/<action>")
 def api(action):
@@ -152,8 +249,8 @@ def api(action):
         job = secrets.token_hex(16)
         try:
             with db() as c:
-                c.execute("INSERT INTO jobs(id,drama,state,metadata) VALUES(?,?,?,?)",
-                          (job,entry["drama_id"],"queued","{}"))
+                c.execute("INSERT INTO jobs(id,drama,state,metadata,entry_json) VALUES(?,?,?,?,?)",
+                          (job,entry["drama_id"],"queued","{}",json.dumps(entry)))
         except sqlite3.IntegrityError:
             return jsonify(error="already_reserved"), 409
         pool.submit(process,job,entry,duration,width)
@@ -192,7 +289,7 @@ def api(action):
             pool.submit(process, row["id"], entry, 60, 720)
             return jsonify(job_id=row["id"], status="queued", **retry_state(current)), 202
         if action in ("preflight", "recover"):
-            entry = next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == body.get("episode")), None)
+            entry = entry_for_job(row, body.get("episode"))
             duration = body.get("duration", 60)
             if not entry or entry.get("file") or type(duration) is not int or not 15 <= duration <= 90:
                 return jsonify(error="invalid_preflight", **counters), 400
@@ -212,10 +309,11 @@ def api(action):
                 return jsonify(error="recovery_not_allowed", **retry_state(current)), 409
             return jsonify(status="recovered", format=fmt, **retry_state(current)), 200
         if action == "retry":
-            entry = next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == body.get("episode")), None)
-            duration = body.get("duration",60)
-            width = {"720p":720,"1080p":1080}.get(str(body.get("resolution","720p")))
-            if not entry or type(duration) is not int or not 15 <= duration <= 90 or not width:
+            entry = entry_for_job(row, body.get("episode"))
+            full_episode = bool(entry and entry.get("full_episode") is True)
+            duration = None if full_episode else body.get("duration",60)
+            width = 720 if full_episode else {"720p":720,"1080p":1080}.get(str(body.get("resolution","720p")))
+            if not entry or (not full_episode and (type(duration) is not int or not 15 <= duration <= 90)) or not width:
                 return jsonify(error="invalid_retry", **counters), 400
             changed = c.execute("UPDATE jobs SET state='queued',metadata='{}',token=NULL,expires=NULL,retries=retries+1 WHERE id=? AND state='failed' AND retries<3",(row["id"],)).rowcount
             if not changed:

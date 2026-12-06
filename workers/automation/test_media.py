@@ -88,6 +88,34 @@ class MediaRetrievalTests(unittest.TestCase):
             else:
                 self.assertNotIn("authorization", headers)
 
+    def test_full_episode_requires_endlist_and_collects_every_segment(self):
+        playlist = "#EXTM3U\n" + "".join(f"#EXTINF:60,\n{SEGMENT}-{i}\n" for i in range(3))
+        with self.assertRaises(media.MediaError) as caught:
+            media.parse_manifest(playlist.encode(), None)
+        self.assertEqual(caught.exception.code, "incomplete_full_episode")
+        child, segments = media.parse_manifest((playlist + "#EXT-X-ENDLIST\n").encode(), None)
+        self.assertIsNone(child)
+        self.assertEqual(len(segments), 3)
+        preview = media.parse_manifest(playlist.encode(), 60)[1]
+        self.assertEqual(len(preview), 1)
+
+    def test_full_episode_limit_rejects_instead_of_truncating(self):
+        playlist = "#EXTM3U\n" + "".join(f"#EXTINF:120,\n{SEGMENT}-{i}\n" for i in range(8)) + "#EXT-X-ENDLIST\n"
+        with self.assertRaises(media.MediaError) as caught:
+            media.parse_manifest(playlist.encode(), None)
+        self.assertEqual(caught.exception.code, "full_episode_limit")
+
+    def test_full_retrieval_downloads_all_advertised_segments(self):
+        fixtures = hls_responses()
+        fixtures[PLAYLIST] = f"#EXTM3U\n#EXTINF:60,\n{SEGMENT}\n#EXTINF:60,\n{SEGMENT}-second\n#EXT-X-ENDLIST\n".encode()
+        fixtures[SEGMENT + "-second"] = TS_SAMPLE
+        opener = FixtureOpener(fixtures)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "full.ts"
+            with mock.patch.object(media, "build_opener", return_value=opener):
+                media.retrieve({**ENTRY, "full_episode": True}, target, None)
+            self.assertEqual(target.read_bytes(), TS_SAMPLE * 2)
+
     def test_approved_source_mapping_preserves_original_drama_reservation(self):
         entry = {**ENTRY, "source_drama_id": "zs_canonical-approved-source"}
         before = dict(entry)
@@ -247,6 +275,12 @@ class MediaRetrievalTests(unittest.TestCase):
                                 for stream in streams))
             content = output.read_bytes()
             self.assertLess(content.index(b"moov"), content.index(b"mdat"))
+            full_output = directory / "full-episode.mp4"
+            full_result = render(source, full_output, None, 720, expected_duration=2.0)
+            self.assertAlmostEqual(full_result["duration"], 2.0, delta=1)
+            with self.assertRaises(ValueError):
+                render(source, directory / "incomplete.mp4", None, 720, expected_duration=65.0)
+            self.assertFalse((directory / "incomplete.mp4").exists())
             self.assertFalse(any(path.is_dir() for path in directory.iterdir()))
 
 

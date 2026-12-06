@@ -29,6 +29,7 @@ ERROR_CODES = frozenset({
     "source_limit", "empty_source", "timeout", "network", "invalid_source_response",
     "unsupported_format", "invalid_media_sample", "manifest_depth", "failed",
     "invalid_source_identifier",
+    "incomplete_full_episode", "full_episode_limit",
 })
 DIAGNOSTIC_ENUMS = {
     "hop": frozenset({"configuration", "source", "media_sample", "manifest", "segment"}),
@@ -201,6 +202,9 @@ def parse_manifest(data, duration):
         if any(line.startswith("#EXTINF:") for line in lines):
             raise MediaError("invalid_manifest", hop="manifest")
         return min(variants, key=lambda item: item[0])[1], []
+    full_episode = duration is None
+    if full_episode and "#EXT-X-ENDLIST" not in lines:
+        raise MediaError("incomplete_full_episode", hop="manifest")
     elapsed = 0.0
     pending = None
     segments = []
@@ -215,12 +219,14 @@ def parse_manifest(data, duration):
             if not math.isfinite(pending) or not 0 < pending <= 120:
                 raise MediaError("invalid_segment_duration", hop="manifest")
         elif not line.startswith("#"):
-            if pending is None or len(segments) >= 120:
+            if pending is None or len(segments) >= (600 if full_episode else 120):
                 raise MediaError("invalid_segment", hop="manifest")
             segments.append(validate_proxy_reference(line, "segment"))
             elapsed += pending
+            if full_episode and elapsed > 900:
+                raise MediaError("full_episode_limit", hop="manifest")
             pending = None
-            if elapsed >= duration:
+            if not full_episode and elapsed >= duration:
                 break
     if pending is not None:
         raise MediaError("invalid_segment", hop="manifest")
@@ -238,7 +244,7 @@ def validate_ts(data):
         raise MediaError("unsupported_segment_format", hop="segment")
 
 
-def retrieve(entry, target, duration, preflight=False):
+def retrieve(entry, target, duration, preflight=False, *, manifest_info=None):
     # The worker's approved server-side catalog may explicitly map a stable job
     # reservation to the canonical upstream identifier. Request bodies never
     # supply this mapping, and the original drama_id is never rewritten.
@@ -246,7 +252,8 @@ def retrieve(entry, target, duration, preflight=False):
     if not isinstance(source_id, str) or not re.fullmatch(r"zs_[A-Za-z0-9_-]{1,120}", source_id):
         raise MediaError("invalid_source_identifier", hop="source")
     origin, secret, bypass, flags = configuration()
-    deadline = time.monotonic() + (45 if preflight else 120)
+    full_episode = entry.get("full_episode") is True
+    deadline = time.monotonic() + (45 if preflight else (300 if full_episode else 120))
     total_limit = (24 if preflight else 100) * 1024**2
     total = 0
     opener = build_opener(NoRedirect())
@@ -321,10 +328,18 @@ def retrieve(entry, target, duration, preflight=False):
         with target.open("wb") as dest:
             fetch(path, 100 * 1024**2, "media_sample", dest)
         return target
-    clip_duration = duration if type(duration) is int and 15 <= duration <= 90 else 60
+    clip_duration = None if full_episode else (duration if type(duration) is int and 15 <= duration <= 90 else 60)
     for _ in range(4):
-        child, segments = parse_manifest(fetch(path, 512 * 1024, "manifest"), clip_duration)
+        manifest = fetch(path, 512 * 1024, "manifest")
+        child, segments = parse_manifest(manifest, clip_duration)
         if child is None:
+            if full_episode and manifest_info is not None:
+                # parse_manifest already validated every segment and ENDLIST.
+                # Carry the advertised whole-episode duration to the renderer,
+                # so a shortened but decodable TS response cannot pass as full.
+                manifest_info["duration"] = sum(float(raw.strip().split(":", 1)[1].split(",", 1)[0])
+                    for raw in manifest.decode("utf-8-sig").splitlines()
+                    if raw.strip().startswith("#EXTINF:"))
             break
         path = child
     else:

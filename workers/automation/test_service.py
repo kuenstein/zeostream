@@ -216,6 +216,26 @@ class WorkerApiTests(unittest.TestCase):
         self.assertEqual(self.row(), before)
         self.assertFalse(self.post("jobs").json["data"]["publish_allowed"])
 
+    def test_recurring_capability_routes_default_disabled_and_health_is_nonsecret(self):
+        with mock.patch.dict(os.environ, {"AUTOMATION_PUBLISHER_ENABLED": "false"}):
+            self.assertEqual(self.client.post("/publisher/claim", json={}).status_code, 403)
+            health = self.client.get("/publisher/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertFalse(health.json["enabled"])
+        self.assertNotIn(TEST_KEY, health.get_data(as_text=True))
+
+    def test_full_episode_retry_preserves_snapshot_and_cannot_become_a_preview(self):
+        self.seed(retries=0)
+        entry = {**ENTRY, "episode": 2, "episode_count": 73, "full_episode": True}
+        with service.db() as connection:
+            connection.execute("UPDATE jobs SET drama=?,entry_json=? WHERE id=?", (
+                "publisher:synthetic-series:2", json.dumps(entry), TEST_JOB))
+        with mock.patch.object(service.pool, "submit") as submit:
+            response = self.post("retry", {"job_id": TEST_JOB, "episode": 2, "duration": 60, "resolution": "1080p"})
+        self.assertEqual(response.status_code, 202)
+        submit.assert_called_once_with(service.process, TEST_JOB, entry, None, 720)
+        self.assertEqual(json.loads(self.row()["entry_json"]), entry)
+
     def test_expiration_deletes_clip_and_token_but_keeps_reservation(self):
         self.seed(state="completed", expires=int(time.time()) - 1, token="synthetic-clip-token")
         clip = service.output / (TEST_JOB + ".mp4")

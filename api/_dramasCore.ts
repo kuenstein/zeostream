@@ -527,7 +527,7 @@ async function fetchUpstream(
   apiPath: string,
   params: Record<string, string> = {},
   ttlMs = 120000,
-  opts?: { timeoutMs?: number; allowRetry?: boolean; skipCache?: boolean }
+  opts?: { timeoutMs?: number; allowRetry?: boolean; skipCache?: boolean; skipStale?: boolean }
 ): Promise<any> {
   const qs = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== '')
@@ -646,7 +646,7 @@ async function fetchUpstream(
     }
   }
 
-  if (!opts?.skipCache) {
+  if (!opts?.skipCache && !opts?.skipStale) {
     const stale = getStaleCached<any>(cacheKey);
     if (stale) return stale;
   }
@@ -775,18 +775,26 @@ function extractItemsArray(payload: any): { items: any[]; hasMore: boolean } {
   return { items: [], hasMore: false };
 }
 
+function affirmativePlaybackFlag(value: unknown): boolean {
+  if (value === undefined || value === null || value === false || value === 0) return false;
+  if (typeof value === 'string' && ['', 'false', '0', 'none', 'no', 'off'].includes(value.trim().toLowerCase())) return false;
+  return true;
+}
+
+function episodeIsLocked(value: any): boolean {
+  // Providers may send contradictory fields. A false field must not mask a
+  // separate affirmative payment/VIP restriction.
+  return [value?.locked, value?.isLocked, value?.vip, value?.needPay].some(affirmativePlaybackFlag) ||
+    value?.isFree === false || value?.isFree === 0 || value?.isFree === '0' ||
+    (typeof value?.isFree === 'string' && value.isFree.trim().toLowerCase() === 'false');
+}
+
 function normalizeEpisodePlayback(payload: any, fallbackEp: number) {
   const root = payload?.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : payload;
   const number = asNumber(root?.episodeNumber ?? root?.number ?? root?.ep, fallbackEp);
-  const hasDrmFlag = (val: unknown): boolean => {
-    if (!val) return false;
-    const str = String(val).trim().toLowerCase();
-    return Boolean(str && str !== 'none' && str !== 'false' && str !== '0');
-  };
+  const hasDrmFlag = affirmativePlaybackFlag;
   const rootHasDrm = hasDrmFlag(root?.drm);
-  const locked = Boolean(
-    root?.locked ?? root?.isLocked ?? root?.vip ?? root?.needPay ?? root?.isFree === false
-  );
+  const locked = episodeIsLocked(root);
   const primaryUrl = rootHasDrm
     ? ''
     : resolveMediaUrl(
@@ -800,7 +808,7 @@ function normalizeEpisodePlayback(payload: any, fallbackEp: number) {
       ? root.qualities
       : null;
 
-  if (rawQualityArr) {
+  if (rawQualityArr && !rootHasDrm) {
     for (const q of rawQualityArr) {
       if (hasDrmFlag(q?.drm)) continue;
       const qUrl = resolveMediaUrl(asString(q?.url || q?.videoUrl || q?.playUrl));
@@ -1210,7 +1218,11 @@ async function resolveHlsSegmentUrls(playlistUrl: string, depth = 0): Promise<st
   return segments;
 }
 
-async function fetchSeriesDetailNormalized(opaqueId: string, lang: string) {
+async function fetchSeriesDetailNormalized(
+  opaqueId: string,
+  lang: string,
+  upstreamOpts?: { timeoutMs?: number; allowRetry?: boolean; forceRefresh?: boolean; strictEpisodeNumbers?: boolean }
+) {
   const decoded = decodeSeriesId(opaqueId);
   if (!decoded) {
     const err = new Error('Invalid series identifier') as Error & { status?: number };
@@ -1218,9 +1230,23 @@ async function fetchSeriesDetailNormalized(opaqueId: string, lang: string) {
     throw err;
   }
 
-  const raw = await fetchUpstream(decoded.src, 'detail', { id: decoded.rawId, lang }, 60000);
+  const raw = await fetchUpstream(decoded.src, 'detail', { id: decoded.rawId, lang }, 60000, {
+    timeoutMs: upstreamOpts?.timeoutMs,
+    allowRetry: upstreamOpts?.allowRetry,
+    skipCache: Boolean(upstreamOpts?.forceRefresh),
+    // Automation may reuse the current 60-second detail cache, never an
+    // unbounded stale fallback when deciding whether a series is complete.
+    skipStale: Boolean(upstreamOpts?.strictEpisodeNumbers),
+  });
   const detailNode = raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : raw;
   const summary = normalizeDramaItem({ ...detailNode, id: decoded.rawId }, decoded.src);
+  const explicitCount = detailNode?.totalEpisodes ?? detailNode?.total_episodes ??
+    detailNode?.episodesCount ?? detailNode?.episode_count ?? detailNode?.chapterCount ??
+    detailNode?.chapter_count ?? (Array.isArray(detailNode?.episodes) ? undefined : detailNode?.episodes);
+  const authoritativeEpisodeCount = (typeof explicitCount === 'number' ||
+    (typeof explicitCount === 'string' && /^[1-9][0-9]{0,4}$/.test(explicitCount))) ? Number(explicitCount) : 0;
+  const episodeCountVerified = Number.isSafeInteger(authoritativeEpisodeCount) &&
+    authoritativeEpisodeCount > 0 && authoritativeEpisodeCount <= 10000;
 
   const rawEpisodes = Array.isArray(detailNode?.episodes)
     ? detailNode.episodes
@@ -1230,6 +1256,10 @@ async function fetchSeriesDetailNormalized(opaqueId: string, lang: string) {
         ? detailNode.list
         : [];
 
+  const sourceNumbers = rawEpisodes.map((ep: any, idx: number) =>
+    Number(ep.episodeNumber ?? ep.number ?? ep.ep ?? ep.chapterIndex ?? idx + 1));
+  const zeroBasedEpisodeList = episodeCountVerified && rawEpisodes.length === authoritativeEpisodeCount &&
+    [...sourceNumbers].sort((a: number, b: number) => a - b).every((number: number, index: number) => number === index);
   const episodes: Array<{
     id: string;
     index: number;
@@ -1237,9 +1267,12 @@ async function fetchSeriesDetailNormalized(opaqueId: string, lang: string) {
     title: string;
     locked: boolean;
   }> = rawEpisodes.map((ep: any, idx: number) => {
-    const num = asNumber(ep.episodeNumber ?? ep.number ?? ep.ep ?? ep.chapterIndex, idx + 1);
+    const rawNumber = ep.episodeNumber ?? ep.number ?? ep.ep ?? ep.chapterIndex ?? idx + 1;
+    const num = upstreamOpts?.strictEpisodeNumbers
+      ? Number(rawNumber) + (zeroBasedEpisodeList ? 1 : 0)
+      : asNumber(rawNumber, idx + 1);
     const title = asString(ep.episodeTitle || ep.title || ep.name, `Episode ${num}`);
-    const locked = Boolean(ep.locked ?? ep.isLocked ?? ep.vip);
+    const locked = episodeIsLocked(ep);
     return {
       id: String(num),
       index: num,
@@ -1250,7 +1283,10 @@ async function fetchSeriesDetailNormalized(opaqueId: string, lang: string) {
   });
 
   if (episodes.length === 0 && summary.totalEpisodes > 0) {
-    for (let i = 1; i <= summary.totalEpisodes; i++) {
+    // Automation only needs an explicitly verified first episode when the
+    // provider omits its episode list; never expand an untrusted large count.
+    const count = upstreamOpts?.strictEpisodeNumbers ? 1 : summary.totalEpisodes;
+    for (let i = 1; i <= count; i++) {
       episodes.push({ id: String(i), index: i, number: i, title: `Episode ${i}`, locked: false });
     }
   }
@@ -1259,6 +1295,10 @@ async function fetchSeriesDetailNormalized(opaqueId: string, lang: string) {
     ...summary,
     id: opaqueId,
     totalEpisodes: summary.totalEpisodes || episodes.length,
+    // Automation must not infer series completion from a synthesized or partial
+    // episode list. Only an explicit provider count is authoritative.
+    authoritativeEpisodeCount: episodeCountVerified ? authoritativeEpisodeCount : null,
+    episodeCountVerified,
     chapters: episodes,
     episodes,
   };
@@ -1366,6 +1406,197 @@ async function verifyDramasPlayable(
     items: sliced,
     hasMoreCandidates: hasMoreVerified || cursor < candidates.length,
   };
+}
+
+type AutomationCatalogMode = 'approved' | 'automatic';
+interface AutomationCatalogEntry {
+  approved: true;
+  drama_id: string;
+  source_drama_id?: string;
+  title: string;
+  episode: number;
+  episode_count?: number;
+  watch_url: string;
+  description?: string;
+  lang: 'en';
+}
+
+const AUTOMATION_MAX_PAGE = 10;
+const AUTOMATION_MAX_LIMIT = 12;
+const AUTOMATION_MAX_CANDIDATES = 24;
+const AUTOMATION_CATALOG_BUDGET_MS = 24000;
+
+function automationAuthorized(req: IncomingMessage): boolean {
+  const secret = process.env.ZEOSTREAM_MEDIA_SERVICE_KEY || '';
+  if (secret.length < 32 || secret.length > 4096 || !/^[\x21-\x7e]+$/.test(secret)) return false;
+  const actual = Buffer.from(req.headers.authorization || '');
+  const expected = Buffer.from('Bearer ' + secret);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+function automationCatalogMode(): AutomationCatalogMode {
+  const mode = process.env.AUTOMATION_CATALOG_MODE || 'approved';
+  if (mode !== 'approved' && mode !== 'automatic') throw new Error('invalid_catalog');
+  return mode;
+}
+
+function durableAutomationId(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^zs_(?!ref_)[A-Za-z0-9_-]{1,120}$/.test(value)) return false;
+  const decoded = decodeSeriesId(value);
+  if (!decoded) return false;
+  // Reject permissive/noncanonical base64 decoding and instance-local aliases.
+  const provider = INTERNAL_CATALOGS.indexOf(decoded.src);
+  return provider >= 0 && value === `zs_${Buffer.from(`${provider}:${decoded.rawId}`, 'utf8').toString('base64url')}`;
+}
+
+function automationText(value: unknown, maximum: number): string {
+  if (typeof value !== 'string') return '';
+  return value.slice(0, maximum * 4).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maximum);
+}
+
+function automationWatchUrl(sourceId: string, episode: number): string {
+  // Raw zs_ IDs are supported by WatchPage and work without a browser-local
+  // title-to-slug cache. Never take a watch URL from an upstream provider.
+  return `https://www.zeoz.me/watch/${encodeURIComponent(sourceId)}?season=1&episode=${episode}`;
+}
+
+function approvedAutomationCatalog(): AutomationCatalogEntry[] {
+  const raw = process.env.AUTOMATION_APPROVED_CATALOG || '[]';
+  if (raw.length > 65536) throw new Error('invalid_catalog');
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed) || parsed.length > AUTOMATION_MAX_PAGE * AUTOMATION_MAX_LIMIT) {
+    throw new Error('invalid_catalog');
+  }
+  const entries: AutomationCatalogEntry[] = [];
+  const seen = new Set<string>();
+  for (const candidate of parsed) {
+    if (!candidate || typeof candidate !== 'object' || candidate.approved !== true) continue;
+    const sourceId = candidate.source_drama_id ?? candidate.drama_id;
+    const title = automationText(candidate.title, 250);
+    if (!durableAutomationId(candidate.drama_id) || !durableAutomationId(sourceId) ||
+        !Number.isSafeInteger(candidate.episode) || candidate.episode < 1 || candidate.episode > 10000 ||
+        !title || (candidate.lang !== undefined && candidate.lang !== 'en')) {
+      throw new Error('invalid_catalog');
+    }
+    const identity = `${sourceId}:${candidate.episode}`;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const description = automationText(candidate.description, 1600);
+    entries.push({
+      approved: true, drama_id: candidate.drama_id,
+      ...(candidate.source_drama_id !== undefined ? { source_drama_id: sourceId } : {}),
+      title, episode: candidate.episode, watch_url: automationWatchUrl(sourceId, candidate.episode),
+      ...(description ? { description } : {}), lang: 'en',
+    });
+  }
+  return entries;
+}
+
+function automationPositiveInteger(value: string | null, fallback: number, maximum: number): number | null {
+  if (value === null) return fallback;
+  if (!/^[1-9][0-9]{0,4}$/.test(value)) return null;
+  const result = Number(value);
+  return Number.isSafeInteger(result) && result <= maximum ? result : null;
+}
+
+async function withinAutomationDeadline<T>(work: () => Promise<T>, deadline: number, capMs: number): Promise<T> {
+  const remaining = Math.min(capMs, deadline - Date.now());
+  if (remaining <= 0) throw new Error('source_timeout');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('source_timeout')), remaining); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function describeAutomationSeries(
+  id: string,
+  deadline: number,
+  fallback?: { title?: string; description?: string }
+): Promise<{ entry: AutomationCatalogEntry; detail: Awaited<ReturnType<typeof fetchSeriesDetailNormalized>> } | null> {
+  if (!durableAutomationId(id)) return null;
+  const detail = await withinAutomationDeadline(() => fetchSeriesDetailNormalized(id, 'en', {
+    timeoutMs: 3500, allowRetry: false, strictEpisodeNumbers: true,
+  }), deadline, 6000);
+  if (!detail.episodeCountVerified || !detail.authoritativeEpisodeCount) return null;
+  const title = automationText(detail.title === 'Untitled Series' ? fallback?.title : detail.title, 250);
+  if (!title || title === 'Untitled Series') return null;
+  const description = automationText(detail.description || fallback?.description, 1600);
+  return {
+    entry: { approved: true, drama_id: id, source_drama_id: id, title, episode: 1,
+      episode_count: detail.authoritativeEpisodeCount,
+      watch_url: automationWatchUrl(id, 1), ...(description ? { description } : {}), lang: 'en' },
+    detail,
+  };
+}
+
+async function automationEpisodePlayback(
+  id: string,
+  episode: number,
+  deadline: number,
+  detail?: Awaited<ReturnType<typeof fetchSeriesDetailNormalized>>
+): Promise<NormalizedDramaPlayback | null> {
+  if (detail && (!detail.episodeCountVerified || !detail.authoritativeEpisodeCount ||
+      episode > detail.authoritativeEpisodeCount || detail.episodes.some(item => item.number === episode && item.locked))) return null;
+  // Keep the application's established 1-based upstream ep argument. A
+  // zero-based chapterIndex in detail metadata does not redefine that API.
+  const playback = await withinAutomationDeadline(() => fetchEpisodeStreamNormalized(id, String(episode), 'en', {
+    timeoutMs: 3500, allowRetry: false, forceRefresh: true,
+  }), deadline, 6000);
+  if (!playback.playable || playback.locked || playback.number !== episode ||
+      !playback.streams.some(stream => stream.format === 'mp4' || stream.format === 'hls')) return null;
+  return playback;
+}
+
+async function automaticAutomationEntry(id: string, deadline: number, fallback?: NormalizedDramaItem) {
+  const described = await describeAutomationSeries(id, deadline, fallback);
+  if (!described) return null;
+  // New series always begin at Episode 1. Never silently skip a locked intro
+  // or jump ahead to another unlocked episode.
+  const playback = await automationEpisodePlayback(id, 1, deadline, described.detail);
+  return playback ? { entry: described.entry, playback } : null;
+}
+
+async function automationCatalogPage(mode: AutomationCatalogMode, page: number, limit: number) {
+  if (mode === 'approved') {
+    const catalog = approvedAutomationCatalog();
+    const offset = (page - 1) * limit;
+    const nextPage = page < AUTOMATION_MAX_PAGE && catalog.length > offset + limit ? page + 1 : null;
+    const deadline = Date.now() + AUTOMATION_CATALOG_BUDGET_MS;
+    const lookedUp = await Promise.allSettled(catalog.slice(offset, offset + limit).map(async entry => {
+      const described = await describeAutomationSeries(entry.source_drama_id || entry.drama_id, deadline, entry);
+      return described ? { ...entry, episode_count: described.entry.episode_count } : null;
+    }));
+    const items = lookedUp.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+    return { mode, items, page, next_page: nextPage, has_more: nextPage !== null };
+  }
+  const deadline = Date.now() + AUTOMATION_CATALOG_BUDGET_MS;
+  const feed = await withinAutomationDeadline(() => fetchCollectionFeed('new-releases', page, 'en'), deadline, 8000);
+  const candidates = feed.items.filter(item => durableAutomationId(item.id) && item.title && item.title !== 'Untitled Series')
+    .slice(0, AUTOMATION_MAX_CANDIDATES);
+  const items: AutomationCatalogEntry[] = [];
+  const seenIds = new Set<string>();
+  const seenTitles = new Set<string>();
+  for (let offset = 0; offset < candidates.length && items.length < limit && Date.now() < deadline; offset += 4) {
+    const checked = await Promise.allSettled(candidates.slice(offset, offset + 4)
+      .map(item => automaticAutomationEntry(item.id, deadline, item)));
+    for (const result of checked) {
+      if (result.status !== 'fulfilled' || !result.value || items.length >= limit) continue;
+      const entry = result.value.entry;
+      const titleKey = entry.title.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (seenIds.has(entry.drama_id) || seenTitles.has(titleKey)) continue;
+      seenIds.add(entry.drama_id);
+      seenTitles.add(titleKey);
+      items.push(entry);
+    }
+  }
+  // Upstream feeds sometimes always claim hasMore; hard-stop at page 10.
+  const nextPage = page < AUTOMATION_MAX_PAGE && feed.hasMore ? page + 1 : null;
+  return { mode, items, page, next_page: nextPage, has_more: nextPage !== null };
 }
 
 function sendJson(
@@ -1691,31 +1922,61 @@ export async function handleDramasApiRequest(
     return;
   }
 
-  if (action === 'automation-source') {
+  if (action === 'automation-source' || action === 'automation-catalog') {
     // Fixed diagnostic marker distinguishes our auth response from deployment protection.
     // Never include keys, signed media URLs, or request headers in diagnostics.
-    res.setHeader('X-ZeoStream-Automation', 'source-v1');
-    const secret = process.env.ZEOSTREAM_MEDIA_SERVICE_KEY || '';
-    const actual = Buffer.from(req.headers.authorization || '');
-    const expected = Buffer.from('Bearer ' + secret);
-    if (secret.length < 32 || actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+    res.setHeader('X-ZeoStream-Automation', action === 'automation-catalog' ? 'catalog-v1' : 'source-v1');
+    if (!automationAuthorized(req)) {
       sendJson(res, 401, { error: 'unauthorized' }); return;
     }
     if (req.method !== 'GET') { sendJson(res, 405, { error: 'method_not_allowed' }); return; }
     try {
-      const catalog = JSON.parse(process.env.AUTOMATION_APPROVED_CATALOG || '[]');
+      const mode = automationCatalogMode();
       const id = asString(searchParams.get('id'));
-      const ep = Number(searchParams.get('ep'));
-      if (!Number.isSafeInteger(ep) || ep < 1 || !Array.isArray(catalog) ||
-          !catalog.some(e => e?.approved === true && (e.source_drama_id ?? e.drama_id) === id && e.episode === ep)) {
+      if (action === 'automation-catalog') {
+        const page = automationPositiveInteger(searchParams.get('page'), 1, AUTOMATION_MAX_PAGE);
+        const limit = automationPositiveInteger(searchParams.get('limit'), AUTOMATION_MAX_LIMIT, AUTOMATION_MAX_LIMIT);
+        if (page === null || limit === null || (id && !durableAutomationId(id))) {
+          sendJson(res, 400, { error: 'invalid_catalog_query' }); return;
+        }
+        if (id) {
+          const approved = mode === 'approved'
+            ? approvedAutomationCatalog().find(entry => (entry.source_drama_id || entry.drama_id) === id)
+            : undefined;
+          if (mode === 'approved' && !approved) { sendJson(res, 403, { error: 'not_approved' }); return; }
+          const described = await describeAutomationSeries(id, Date.now() + 14000, approved);
+          if (!described) { sendJson(res, 404, { error: 'not_playable' }); return; }
+          const entry = approved ? { ...approved, episode_count: described.entry.episode_count } : described.entry;
+          // An active series is described even if Episode 1 later becomes
+          // unavailable. The requested next episode is checked by source.
+          sendJson(res, 200, { mode, items: [entry], page: 1, next_page: null, has_more: false });
+          return;
+        }
+        sendJson(res, 200, await automationCatalogPage(mode, page, limit));
+        return;
+      }
+      const ep = automationPositiveInteger(searchParams.get('ep'), 0, 10000);
+      if (ep === null || ep < 1 || !durableAutomationId(id)) {
         sendJson(res, 403, { error: 'not_approved' }); return;
       }
-      const playback = await fetchEpisodeStreamNormalized(id, String(ep), 'en');
-      if (!playback.playable || playback.locked) { sendJson(res, 404, { error: 'not_playable' }); return; }
+      const deadline = Date.now() + 20000;
+      let playback: NormalizedDramaPlayback | null;
+      if (mode === 'approved') {
+        if (!approvedAutomationCatalog().some(entry => (entry.source_drama_id || entry.drama_id) === id && entry.episode === ep)) {
+          sendJson(res, 403, { error: 'not_approved' }); return;
+        }
+        playback = await automationEpisodePlayback(id, ep, deadline);
+      } else {
+        const described = await describeAutomationSeries(id, deadline);
+        if (!described) { sendJson(res, 404, { error: 'not_playable' }); return; }
+        if (ep > described.entry.episode_count!) { sendJson(res, 403, { error: 'not_approved' }); return; }
+        playback = await automationEpisodePlayback(id, ep, deadline, described.detail);
+      }
+      if (!playback) { sendJson(res, 404, { error: 'not_playable' }); return; }
       const stream = playback.streams.find(s => s.format === 'mp4') || playback.streams.find(s => s.format === 'hls');
       if (!stream) { sendJson(res, 422, { error: 'supported_stream_required' }); return; }
       sendJson(res, 200, { proxy_path: stream.proxyUrl, format: stream.format }, 'private, no-store');
-    } catch { sendJson(res, 502, { error: 'source_unavailable' }); }
+    } catch { sendJson(res, 502, { error: action === 'automation-catalog' ? 'catalog_unavailable' : 'source_unavailable' }); }
     return;
   }
 

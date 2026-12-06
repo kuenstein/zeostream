@@ -1,6 +1,6 @@
 # ZeoStream automation worker — staging
 
-The worker retrieves an explicitly approved episode, renders a vertical MP4, and serves a temporary signed download. **Unattended Facebook publishing remains disabled:** POST /published returns publishing_disabled, and job responses report publish_allowed: false. A separately authorized, single-job media handoff can support one supervised Facebook upload through the connected Facebook Pages action. The worker itself never calls Facebook.
+The worker retrieves an authorized episode, renders a vertical MP4, and serves a temporary signed download. Recurring publishing is opt-in and restricted to Railway staging. The worker schedules exports and grants one-use publishing claims to the connected Zapier workflow; Zapier uploads to the fixed Zeo Facebook Page and records the receipt. The worker itself never calls Facebook. The legacy POST /published route remains disabled.
 
 Deploy only feature/facebook-auto-publisher to Railway staging. Keep one Gunicorn process and one replica because the queue is in-process and job reservations use SQLite. Mount /data, writable by UID 10001. The container initializes permissions before dropping privileges. Leave access logs containing signed clip paths disabled.
 
@@ -15,12 +15,18 @@ Deploy only feature/facebook-auto-publisher to Railway staging. Keep one Gunicor
 | ZEOSTREAM_MEDIA_SERVICE_KEY | Separate random credential, identical on Railway and Vercel Preview. |
 | VERCEL_AUTOMATION_BYPASS_SECRET | Configured Protection Bypass for Automation token for protected Preview. |
 | AUTOMATION_APPROVED_CATALOG | Approved catalog JSON, also configured on Vercel Preview. |
+| AUTOMATION_CATALOG_MODE | approved by default; automatic enables authenticated provider catalog discovery on both staging and branch Preview. |
+| AUTOMATION_PUBLISHER_ENABLED | true enables the recurring scheduler and claims; defaults false. |
+| AUTOMATION_PUBLISHER_START_AT | Explicit activation time as a UTC Unix timestamp. |
+| AUTOMATION_PUBLISHER_INTERVAL_SECONDS | Must be 1800: one scheduled episode every 30 minutes. |
+| AUTOMATION_PUBLISHER_WEBHOOK_URL | Fixed HTTPS Zapier Catch Hook; never print it in logs. |
+| AUTOMATION_PUBLISHER_CAPABILITY_SECRET | Dedicated random signing secret of at least 32 characters; kept on Railway. |
 
 An approved entry includes approved: true, drama_id, integer episode, title, and watch_url; description is optional. A /data/approved.json file overrides the environment catalog. Both worker and source API require that exact episode to be approved. A file entry can instead name an authorized local file under /data/approved.
 
 An optional source_drama_id in the server-managed approved catalog maps an existing reservation to a verified canonical media identifier. Use it only after verifying the same approved title and episode against the live catalog. It does not create a new job, change the stored reservation, or accept a source override from the client request. Configure the identical mapping on Preview and staging.
 
-Vercel environment changes require a fresh Preview deployment; branch-specific values can override general Preview values. Never store credentials in Git. The media bearer credential is sent only to the configured origin's automation-source API. The Vercel bypass header accompanies source and signed proxy requests to that origin. Redirects are rejected.
+Vercel environment changes require a fresh Preview deployment; branch-specific values can override general Preview values. Never store credentials in Git. The media bearer credential is sent only to the configured origin's automation-source and automation-catalog APIs. The Vercel bypass header accompanies source, catalog and signed proxy requests to that origin. Redirects are rejected.
 
 The optional Vercel automation gateway stays separately controlled by AUTOMATION_ENABLED=false. Staging verification calls the worker directly and does not require enabling the gateway or a publishing Zap.
 
@@ -28,11 +34,11 @@ The optional Vercel automation gateway stays separately controlled by AUTOMATION
 
 Inputs: MP4 and unencrypted HLS with MPEG-TS segments. HLS resolves a supported master variant under strict path, depth, byte, segment, and elapsed-time limits. Encryption/key tags, fMP4 maps, byte ranges, separate media renditions, discontinuities, and partial segments fail closed. External media references cannot escape the signed ZeoStream proxy.
 
-Exports support 15–90 seconds at 720p or 1080p: H.264 video, AAC when audio exists, fitted/padded to 9:16. FFprobe checks dimensions/codec/duration, and FFmpeg decodes the result before completion. Temporary retrieval/render files are removed on success and failure. Signed outputs expire after one hour; periodic cleanup removes expired files while preserving job reservations.
+Manual preview exports support 15–90 seconds at 720p or 1080p. The recurring publisher exports full episodes at 720p with no time cutoff. Both produce H.264 video, AAC when audio exists, fitted/padded to 9:16. Full episodes require a complete HLS ENDLIST when applicable, at most 900 seconds and 100 MiB of source/output. Oversized, incomplete or unsupported episodes pause the series; they are never silently shortened. FFprobe checks dimensions/codec/duration, and FFmpeg decodes the result before completion. Temporary retrieval/render files are removed on success and failure. Signed outputs expire after one hour; periodic cleanup removes expired files while preserving job reservations.
 
 ## Authenticated endpoints
 
-All POST requests require Authorization: Bearer <VIDEO_PROCESSOR_API_KEY> and a JSON object. Do not put credentials in query strings or logs.
+The legacy control endpoints below require Authorization: Bearer <VIDEO_PROCESSOR_API_KEY> and a JSON object. The separate recurring claim/receipt endpoints use narrowly scoped capabilities. Do not put control credentials in query strings or logs.
 
 | Endpoint | Behavior |
 | --- | --- |
@@ -49,7 +55,19 @@ Recovery preserves the original job and drama reservation. An atomic guarded upd
 
 Failures contain a fixed error_code and safe diagnostics: request hop, numeric HTTP status, response category, recognized application error, redirect category, and configuration presence/format booleans. Raw bodies, credentials, signed URLs, arbitrary headers, and redirect destinations are excluded. Fixed X-ZeoStream-Automation source-v1/proxy-v1 markers distinguish application responses from deployment protection.
 
-## Railway-native verification
+## Sequential full-episode publishing
+
+The scheduler keeps one active series. It posts Episode 1, then Episode 2 at the next 30-minute slot, and selects a new series only after every episode in the authoritative count has a publication receipt. The earlier supervised 60-second Reel remains a preview and does not count as a full Episode 1. Source/title aliases reserve a series permanently; `(series, episode)` reservations prevent repeats.
+
+The authenticated catalog returns only approved metadata and known episode counts. Source retrieval rechecks the requested episode's authorization, availability, lock and DRM status. A failed export, unavailable episode, changed count, expired claim or uncertain upload pauses the current series. It never advances to a later episode or another series. Missed scheduling slots are skipped instead of creating a catch-up burst.
+
+`GET /publisher/health` returns nonsecret schedule, series and receipt status. `POST /publisher/claim` accepts only a delivery ID and its short-lived capability, atomically reserves that upload, and returns the fixed Page, trusted caption, signed MP4 and a separate receipt capability. A duplicate claim cannot retrieve that upload payload. `POST /publisher/complete` records the actual numeric Facebook video ID. Repeated identical receipts are safe; conflicting receipts fail.
+
+The workflow source is `zapier/workflow.ts`. A single durable step performs the server claim and Facebook video action; SDK network retries and creation-step retries are disabled. A stable Facebook action idempotency key adds another duplicate guard. Only receipt recording retries. No worker API key or media-service key is shared with Zapier. A transport timeout leaves the episode reserved for reconciliation.
+
+Disable new work by setting `AUTOMATION_PUBLISHER_ENABLED=false` in staging. Already-issued receipt capabilities can still record completed uploads. Keep the signing secret stable while deliveries exist. Do not delete reservations or reset an uncertain claim to retry an upload.
+
+## Railway-native export verification
 
 staging_verify.py starts beside the web process but is disabled by default. It uses the existing worker key over loopback; no credential is relayed through an external testing service. It requires the exact existing Railway staging environment and these settings:
 
