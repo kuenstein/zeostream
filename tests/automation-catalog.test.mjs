@@ -69,7 +69,7 @@ beforeEach(async () => {
     }
     throw new Error('unexpected_test_request');
   };
-  ({ handleDramasApiRequest: requestHandler } = await import(`./_dramasCore.ts?automation-test=${++moduleNumber}`));
+  ({ handleDramasApiRequest: requestHandler } = await import(`../api/_dramasCore.ts?automation-test=${++moduleNumber}`));
 });
 
 afterEach(() => {
