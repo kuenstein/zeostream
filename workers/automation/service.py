@@ -1,4 +1,6 @@
-import os, json, sqlite3, secrets, hmac, pathlib, time
+import os, json, sqlite3, secrets, hmac, pathlib, time, tempfile, shutil, threading
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.parse import urlencode
 from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, request, jsonify, send_from_directory
 from render import render
@@ -29,23 +31,77 @@ with db() as c:
     c.execute("UPDATE jobs SET state='failed' WHERE state IN ('queued','processing')")
 
 def catalog():
-    entries = json.loads((root / "approved.json").read_text())
+    path = root / "approved.json"
+    entries = json.loads(path.read_text()) if path.exists() else json.loads(os.getenv("AUTOMATION_APPROVED_CATALOG", "[]"))
     return [e for e in entries if e.get("approved") is True]
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def retrieve(entry, target):
+    # Use the existing owner-authenticated download route; never accept arbitrary URLs.
+    token = os.environ["ZEOSTREAM_OWNER_ID_TOKEN"]
+    query = urlencode({"id": entry["drama_id"], "ep": entry["episode"], "lang": "en"})
+    req = Request("https://www.zeoz.me/api/dramas/download?" + query,
+                  headers={"Authorization": "Bearer " + token})
+    deadline = time.monotonic() + 120
+    total = 0
+    with build_opener(NoRedirect()).open(req, timeout=15) as response, target.open("wb") as dest:
+        if response.headers.get_content_type() not in ("video/mp2t", "video/mp4", "application/octet-stream"):
+            raise ValueError("Unexpected media type")
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 100 * 1024**2 or time.monotonic() > deadline:
+                raise ValueError("Source limit exceeded")
+            dest.write(chunk)
+    if not total:
+        raise ValueError("Empty source")
+
+def cleanup():
+    with db() as c:
+        rows = c.execute("SELECT id FROM jobs WHERE expires IS NOT NULL AND expires <= ?", (int(time.time()),)).fetchall()
+        for row in rows:
+            (output / (row["id"] + ".mp4")).unlink(missing_ok=True)
+        c.execute("UPDATE jobs SET state='expired',token=NULL WHERE state='completed' AND expires <= ?", (int(time.time()),))
+        c.execute("UPDATE jobs SET token=NULL WHERE expires <= ?", (int(time.time()),))
+
+def cleanup_loop():
+    while True:
+        try:
+            cleanup()
+        except Exception:
+            app.logger.exception("Clip cleanup failed")
+        time.sleep(60)
+
+threading.Thread(target=cleanup_loop, daemon=True).start()
 
 def process(job, entry, duration, width):
     try:
         with db() as c:
             c.execute("UPDATE jobs SET state='processing' WHERE id=?", (job,))
-        source = (media / entry["file"]).resolve(strict=True)
-        if not source.is_relative_to(media) or not source.is_file():
-            raise ValueError("Invalid approved source")
-        result = render(source, output / (job + ".mp4"), duration, width)
+        cleanup()
+        if shutil.disk_usage(root).free < 250 * 1024**2:
+            raise ValueError("Insufficient disk space")
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            if entry.get("file"):
+                source = (media / entry["file"]).resolve(strict=True)
+                if not source.is_relative_to(media) or not source.is_file():
+                    raise ValueError("Invalid approved source")
+            else:
+                source = pathlib.Path(tmp) / "source.media"
+                retrieve(entry, source)
+            result = render(source, output / (job + ".mp4"), duration, width)
         metadata = {k: entry[k] for k in ("drama_id","title","episode","watch_url","description") if k in entry}
         metadata.update(result)
         with db() as c:
             c.execute("UPDATE jobs SET state='completed', metadata=?, token=?, expires=? WHERE id=?",
                       (json.dumps(metadata), secrets.token_urlsafe(32), int(time.time())+3600, job))
     except Exception:
+        (output / (job + ".mp4")).unlink(missing_ok=True)
         with db() as c:
             c.execute("UPDATE jobs SET state='failed' WHERE id=?", (job,))
 
@@ -89,9 +145,10 @@ def api(action):
                 if row["expires"] <= time.time():
                     status = "expired"
                 else:
-                    data.update(video_url=f"{base}/clips/{row['id']}/{row['token']}",publish_allowed=True)
+                    data.update(video_url=f"{base}/clips/{row['id']}/{row['token']}",publish_allowed=False)
             return jsonify(job_id=row["id"],status=status,data=data)
         if action == "published":
+            return jsonify(error="publishing_disabled"), 403
             post = body.get("facebook_post_id")
             if not isinstance(post,str) or not post or len(post)>256:
                 return jsonify(error="invalid_post"),400
