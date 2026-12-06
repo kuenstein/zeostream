@@ -1,6 +1,6 @@
 import os, json, sqlite3, secrets, hmac, pathlib, time, tempfile, shutil, threading
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urljoin
 from urllib.error import HTTPError, URLError
 import re, subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -44,14 +44,15 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 def retrieve(entry, target, duration):
-    from urllib.parse import urlsplit
     origin = os.environ["ZEOSTREAM_MEDIA_ORIGIN"].rstrip("/")
     parsed = urlsplit(origin)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
         raise ValueError("Invalid media origin")
+    bypass = os.getenv("VERCEL_AUTOMATION_BYPASS_SECRET", "")
+    preview_headers = {"x-vercel-protection-bypass": bypass} if bypass else {}
     query = urlencode({"id": entry["drama_id"], "ep": entry["episode"]})
     req = Request(origin + "/api/dramas/automation-source?" + query,
-                  headers={"Authorization": "Bearer " + os.environ["ZEOSTREAM_MEDIA_SERVICE_KEY"]})
+                  headers={**preview_headers, "Authorization": "Bearer " + os.environ["ZEOSTREAM_MEDIA_SERVICE_KEY"]})
     with build_opener(NoRedirect()).open(req, timeout=15) as response:
         source_info = json.loads(response.read(16384))
         path = source_info["proxy_path"]
@@ -66,7 +67,7 @@ def retrieve(entry, target, duration):
             raise ValueError("invalid_proxy_reference")
         data = bytearray()
         size = 0
-        with opener.open(Request(origin + path), timeout=15) as response:
+        with opener.open(Request(origin + path, headers=preview_headers), timeout=15) as response:
             while True:
                 chunk = response.read(65536)
                 if not chunk:
@@ -170,6 +171,23 @@ def process(job, entry, duration, width):
         code = stage + "_failed"
         if isinstance(exc, HTTPError):
             code = stage + "_http_" + str(exc.code)
+            if 300 <= exc.code < 400:
+                try:
+                    location = exc.headers.get("Location", "")
+                    target = urlsplit(urljoin(exc.geturl(), location))
+                    original = urlsplit(os.environ.get("ZEOSTREAM_MEDIA_ORIGIN", ""))
+                    if not location:
+                        kind = "missing_location"
+                    elif target.hostname in ("vercel.com", "auth.vercel.com"):
+                        kind = "vercel_domain"
+                    elif (target.scheme, target.netloc) == (original.scheme, original.netloc):
+                        kind = "same_origin"
+                    else:
+                        kind = "other_origin"
+                except ValueError:
+                    kind = "invalid_location"
+                code += "_" + kind
+                code += "_bypass_configured" if os.getenv("VERCEL_AUTOMATION_BYPASS_SECRET") else "_bypass_missing"
         elif isinstance(exc, URLError):
             code = stage + "_network"
         elif isinstance(exc, subprocess.TimeoutExpired):
