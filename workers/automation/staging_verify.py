@@ -34,7 +34,7 @@ SAFE_STATES = JOB_STATES | {"passed", "recovered"}
 MAX_JSON = 32768
 MAX_CLIP_BYTES = 100 * 1024**2
 BACKUP_RUN_ID = "railway-backup-source-v1"
-PROMOTION_RUN_ID = "hourly-series-promo-v1"
+PROMOTION_RUN_ID = "hourly-series-promo-v2"
 VERIFICATION_DIRECTORY = pathlib.Path("/data/verification")
 
 
@@ -407,7 +407,7 @@ def main():
     except backup_verify.BackupVerificationError as error:
         report.update(status="failed", verification_error=error.code, **error.details)
     except promotion_verify.PromotionVerificationError as error:
-        report.update(status="failed", verification_error=error.code)
+        report.update(status="failed", verification_error=error.code, **error.details)
     except VerificationError as error:
         report.update(status="failed", verification_error=error.code, **error.details)
     except Exception:

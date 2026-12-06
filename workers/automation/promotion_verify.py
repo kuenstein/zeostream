@@ -19,8 +19,16 @@ SOURCE_ID = "zs_MTo2YWVlNGUxZWQwZTYzYmNjNzgwNmQ2Yzc"
 
 
 class PromotionVerificationError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, media_error=None):
         self.code = code
+        self.details = {}
+        if isinstance(media_error, media.MediaError):
+            # Re-sanitize even a MediaError: keep only the established bounded
+            # code/diagnostic vocabulary, never raw exception messages or URLs.
+            safe = media.MediaError(media_error.code,
+                                    hop=media_error.diagnostics.get("hop", "source"),
+                                    diagnostics=media_error.diagnostics)
+            self.details = {"error_code": safe.code, "diagnostics": safe.diagnostics}
         super().__init__(code)
 
 
@@ -38,10 +46,14 @@ def execute(directory):
         entry = prepare_promotion(items[0])
     except PromotionVerificationError:
         raise
+    except media.MediaError as error:
+        raise PromotionVerificationError("promotion_catalog_failed", error) from None
     except Exception:
         raise PromotionVerificationError("promotion_catalog_failed") from None
     try:
         media.retrieve({**entry, "episode": 2}, None, None, preflight=True)
+    except media.MediaError as error:
+        raise PromotionVerificationError("promotion_continuation_failed", error) from None
     except Exception:
         raise PromotionVerificationError("promotion_continuation_failed") from None
     entry["continuation_preflight_passed"] = True
@@ -50,6 +62,8 @@ def execute(directory):
         try:
             info = {}
             source = media.retrieve(entry, temporary / "source.media", None, manifest_info=info)
+        except media.MediaError as error:
+            raise PromotionVerificationError("promotion_retrieve_failed", error) from None
         except Exception:
             raise PromotionVerificationError("promotion_retrieve_failed") from None
         try:

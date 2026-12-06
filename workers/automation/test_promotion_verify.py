@@ -83,6 +83,19 @@ class PromotionVerificationTests(unittest.TestCase):
             self.assertEqual(retrieve.call_count, 1)
             render.assert_not_called()
 
+    def test_media_failure_reports_only_sanitized_categories(self):
+        error = verify.media.MediaError("http_404", hop="source", diagnostics={
+            "http_status": 404, "source_role": "primary", "app_error": "not_playable",
+            "url": "https://private.invalid/?token=secret", "authorization": "private-key"})
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(verify.remote_catalog, "fetch_catalog", return_value={"items": [ENTRY]}), \
+                mock.patch.object(verify.media, "retrieve", side_effect=error):
+            with self.assertRaises(verify.PromotionVerificationError) as caught:
+                verify.execute(folder)
+        self.assertEqual(caught.exception.details, {"error_code": "http_404", "diagnostics": {
+            "http_status": 404, "source_role": "primary", "app_error": "not_playable", "hop": "source"}})
+        self.assertNotIn("private", str(caught.exception.details))
+
 
 if __name__ == "__main__":
     unittest.main()
