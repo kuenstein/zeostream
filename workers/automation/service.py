@@ -33,6 +33,8 @@ with db() as c:
         c.execute("ALTER TABLE jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
     if "recovered" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
         c.execute("ALTER TABLE jobs ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0")
+    if "refreshes" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
+        c.execute("ALTER TABLE jobs ADD COLUMN refreshes INTEGER NOT NULL DEFAULT 0")
     c.execute("UPDATE jobs SET state='failed' WHERE state IN ('queued','processing')")
     facebook_handoff.init_schema(c)
 
@@ -91,6 +93,7 @@ def retry_state(row):
         "retries_used": row["retries"],
         "retries_remaining": max(0, 3 - row["retries"]),
         "recovery_used": bool(row["recovered"]),
+        "refreshes": row["refreshes"],
         "publish_allowed": False,
     }
 
@@ -160,6 +163,34 @@ def api(action):
         if not row:
             return jsonify(error="not_found"), 404
         counters = retry_state(row)
+        if action == "refresh":
+            # A completed export can expire before its first authorized upload.
+            # Recreate that same approved clip once, without resetting failures,
+            # recovery allowances, or the permanent drama reservation.
+            entry = next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == 1), None)
+            metadata = json.loads(row["metadata"])
+            duration = body.get("duration", 60)
+            if (os.getenv("RAILWAY_ENVIRONMENT_ID") != facebook_handoff.STAGING_ENVIRONMENT or
+                    os.getenv("AUTOMATION_STAGING_VERIFY_MODE") != "refresh-export" or
+                    os.getenv("AUTOMATION_STAGING_VERIFY_RUN_ID") != facebook_handoff.VERIFICATION_RUN or
+                    os.getenv("AUTOMATION_STAGING_VERIFY_JOB_ID") != facebook_handoff.JOB_ID or
+                    row["id"] != facebook_handoff.JOB_ID or
+                    body.get("confirm") != "refresh_expired_clip" or
+                    not entry or entry.get("file") or type(body.get("episode")) is not int or body["episode"] != 1 or
+                    type(duration) is not int or duration != 60 or body.get("resolution", "720p") != "720p" or
+                    metadata.get("format") != "mp4" or metadata.get("width") != 720 or
+                    metadata.get("height") != 1280 or metadata.get("episode") != 1):
+                return jsonify(error="refresh_not_allowed", **counters), 409
+            changed = c.execute("""UPDATE jobs SET state='queued',token=NULL,expires=NULL,refreshes=1
+                WHERE id=? AND state IN ('completed','expired') AND expires<=? AND refreshes=0 AND post IS NULL
+                AND NOT EXISTS (SELECT 1 FROM facebook_publications WHERE job_id=jobs.id)""",
+                (row["id"], int(time.time())),).rowcount
+            if not changed:
+                return jsonify(error="refresh_not_allowed", **counters), 409
+            current = c.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
+            c.commit()
+            pool.submit(process, row["id"], entry, 60, 720)
+            return jsonify(job_id=row["id"], status="queued", **retry_state(current)), 202
         if action in ("preflight", "recover"):
             entry = next((e for e in catalog() if e["drama_id"] == row["drama"] and e["episode"] == body.get("episode")), None)
             duration = body.get("duration", 60)

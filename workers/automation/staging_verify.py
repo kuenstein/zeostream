@@ -56,6 +56,8 @@ def safe_payload(payload):
         value = payload.get(name)
         if type(value) is int and 0 <= value <= 3:
             safe[name] = value
+    if type(payload.get("refreshes")) is int and 0 <= payload["refreshes"] <= 1:
+        safe["refreshes"] = payload["refreshes"]
     for name in ("recovery_used", "publish_allowed"):
         if type(payload.get(name)) is bool:
             safe[name] = payload[name]
@@ -90,7 +92,7 @@ def enabled_config(environ):
     run_id = environ.get("AUTOMATION_STAGING_VERIFY_RUN_ID", "")
     if (environ.get("RAILWAY_ENVIRONMENT_ID") != STAGING_ENVIRONMENT or
             environ.get("AUTOMATION_STAGING_VERIFY_JOB_ID") != TEST_JOB or
-            mode not in ("preflight", "recover-export") or not RUN_ID.fullmatch(run_id)):
+            mode not in ("preflight", "recover-export", "refresh-export") or not RUN_ID.fullmatch(run_id)):
         return None
     return mode, run_id
 
@@ -137,7 +139,7 @@ class WorkerClient:
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def request(self, action, **body):
-        if action not in ("jobs", "preflight", "recover", "retry"):
+        if action not in ("jobs", "preflight", "recover", "retry", "refresh"):
             raise VerificationError("invalid_action")
         request = Request(LOOPBACK + "/" + action,
                           data=json.dumps({"job_id": TEST_JOB, **body}).encode(),
@@ -175,6 +177,9 @@ class WorkerClient:
         if (type(used) is not int or not 0 <= used <= 3 or type(remaining) is not int or
                 remaining != 3 - used or type(payload.get("recovery_used")) is not bool or
                 payload.get("publish_allowed") is not False):
+            raise VerificationError("job_guard_invalid")
+        if "refreshes" in payload and (type(payload["refreshes"]) is not int or
+                                        not 0 <= payload["refreshes"] <= 1):
             raise VerificationError("job_guard_invalid")
         return payload
 
@@ -277,7 +282,38 @@ def execute(client, mode, directory, run_id):
     if mode == "preflight":
         return {"verification": "preflight_passed", **safe_payload(preflight)}
     job = client.job()
-    if job["status"] == "failed":
+    refresh_claimed = False
+    if mode == "refresh-export":
+        if job["status"] == "expired":
+            if type(job.get("refreshes")) is not int:
+                raise VerificationError("refresh_guard_invalid", safe_payload(job))
+            if job["refreshes"] != 0:
+                raise VerificationError("refresh_exhausted", safe_payload(job))
+            # The refresh endpoint reserves its independent allowance atomically.
+            # A lost response must never lead to a second mutation attempt.
+            try:
+                status, refreshed = client.request("refresh", episode=1, duration=60,
+                                                    resolution="720p", confirm="refresh_expired_clip")
+            except VerificationError as error:
+                if error.code != "worker_request_unconfirmed":
+                    raise
+                status, refreshed = 0, {}
+            if (status != 202 or refreshed.get("job_id") != TEST_JOB or
+                    refreshed.get("status") != "queued" or
+                    type(refreshed.get("refreshes")) is not int or refreshed["refreshes"] != 1):
+                job = client.job()
+                if (type(job.get("refreshes")) is not int or job["refreshes"] != 1 or
+                        job["status"] not in ("queued", "processing", "completed")):
+                    raise VerificationError("refresh_unconfirmed", safe_payload(job))
+            refresh_claimed = True
+            emit(run_id, "refresh_submitted", **safe_payload(refreshed))
+        elif job["status"] in ("queued", "processing"):
+            if type(job.get("refreshes")) is not int or job["refreshes"] != 1:
+                raise VerificationError("refresh_guard_invalid", safe_payload(job))
+            refresh_claimed = True
+        elif job["status"] != "completed":
+            raise VerificationError("refresh_not_allowed", safe_payload(job))
+    elif job["status"] == "failed":
         if job["retries_remaining"] == 0:
             if job["recovery_used"]:
                 raise VerificationError("retry_exhausted", safe_payload(job))
@@ -309,6 +345,8 @@ def execute(client, mode, directory, run_id):
     last_state = None
     while True:
         job = client.job()
+        if refresh_claimed and (type(job.get("refreshes")) is not int or job["refreshes"] != 1):
+            raise VerificationError("refresh_guard_invalid", safe_payload(job))
         if job["status"] != last_state:
             emit(run_id, "export", **safe_payload(job))
             last_state = job["status"]

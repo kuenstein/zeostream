@@ -271,6 +271,86 @@ class WorkerApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json, {"error": "not_found"})
 
+    def refresh_scope(self):
+        return mock.patch.dict(os.environ, {
+            "RAILWAY_ENVIRONMENT_ID": service.facebook_handoff.STAGING_ENVIRONMENT,
+            "AUTOMATION_STAGING_VERIFY_MODE": "refresh-export",
+            "AUTOMATION_STAGING_VERIFY_JOB_ID": TEST_JOB,
+            "AUTOMATION_STAGING_VERIFY_RUN_ID": service.facebook_handoff.VERIFICATION_RUN,
+        })
+
+    def prior_clip(self, state="expired", expires=None):
+        self.seed(state=state, retries=3, recovered=1,
+                  expires=int(time.time()) - 10 if expires is None else expires)
+        with service.db() as connection:
+            connection.execute("UPDATE jobs SET metadata=? WHERE id=?", (json.dumps({
+                "format": "mp4", "width": 720, "height": 1280, "episode": 1,
+            }), TEST_JOB))
+
+    def refresh_body(self):
+        return {"job_id": TEST_JOB, "episode": 1, "duration": 60,
+                "resolution": "720p", "confirm": "refresh_expired_clip"}
+
+    def test_expired_refresh_preserves_failure_history_and_reservation(self):
+        # /jobs can report expired just before the cleanup daemon updates state.
+        self.prior_clip(state="completed")
+        with self.refresh_scope(), mock.patch.object(service.pool, "submit") as submit:
+            response = self.post("refresh", self.refresh_body())
+            repeated = self.post("refresh", self.refresh_body())
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(repeated.status_code, 409)
+        row = self.row()
+        self.assertEqual((row["refreshes"], row["retries"], row["recovered"]), (1, 3, 1))
+        self.assertEqual(row["drama"], ENTRY["drama_id"])
+        self.assertEqual(response.json["refreshes"], 1)
+        self.assertEqual(response.json["retries_remaining"], 0)
+        submit.assert_called_once_with(service.process, TEST_JOB, ENTRY, 60, 720)
+        self.assertEqual(self.post("next-drama", {}).status_code, 404)
+
+    def test_refresh_rejects_scope_changes_active_clips_and_exhausted_refresh(self):
+        self.prior_clip()
+        with mock.patch.object(service.pool, "submit") as submit:
+            self.assertEqual(self.post("refresh", self.refresh_body()).status_code, 409)
+            with self.refresh_scope():
+                for changes in ({"confirm": "wrong"}, {"episode": 2}, {"duration": 90}, {"resolution": "1080p"}):
+                    response = self.post("refresh", {**self.refresh_body(), **changes})
+                    self.assertEqual(response.status_code, 409)
+                with service.db() as connection:
+                    connection.execute("UPDATE jobs SET state='completed',expires=?", (int(time.time())+300,))
+                self.assertEqual(self.post("refresh", self.refresh_body()).status_code, 409)
+                with service.db() as connection:
+                    connection.execute("UPDATE jobs SET state='expired',expires=?,refreshes=1", (int(time.time())-10,))
+                self.assertEqual(self.post("refresh", self.refresh_body()).status_code, 409)
+        submit.assert_not_called()
+
+    def test_refresh_rejects_all_existing_publication_reservations(self):
+        self.prior_clip()
+        with service.db() as connection:
+            connection.execute("""INSERT INTO facebook_publications
+                (job_id,page_id,attempt_id,state,token_sha256,expires,file_sha256,file_bytes,created_at)
+                VALUES (?,?,?,'reserved',?,?,?,?,?)""",
+                (TEST_JOB, service.facebook_handoff.PAGE_ID, "synthetic-attempt-123", "a"*64,
+                 int(time.time())-10, "b"*64, 100, int(time.time())-20))
+        with self.refresh_scope(), mock.patch.object(service.pool, "submit") as submit:
+            for state in ("reserved", "cancelled", "published"):
+                with service.db() as connection:
+                    connection.execute("UPDATE facebook_publications SET state=?", (state,))
+                self.assertEqual(self.post("refresh", self.refresh_body()).status_code, 409)
+        self.assertEqual(self.row()["refreshes"], 0)
+        submit.assert_not_called()
+
+    def test_concurrent_refresh_claims_only_one_attempt(self):
+        self.prior_clip()
+        def refresh():
+            with service.app.test_client() as client:
+                return client.post("/refresh", json=self.refresh_body(), headers=self.headers).status_code
+        with self.refresh_scope(), mock.patch.object(service.pool, "submit") as submit:
+            with ThreadPoolExecutor(max_workers=2) as threads:
+                results = list(threads.map(lambda _: refresh(), range(2)))
+        self.assertEqual(sorted(results), [202, 409])
+        self.assertEqual(self.row()["refreshes"], 1)
+        submit.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

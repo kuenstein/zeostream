@@ -19,7 +19,7 @@ import time
 STAGING_ENVIRONMENT = "3302121d-3fdc-4a59-87c7-69daf1e3bc35"
 JOB_ID = "edeff7bd27151a611bc44fa9314ccf93"
 PAGE_ID = "1438745002661985"
-VERIFICATION_RUN = "approved-export-dc04a76-v1"
+VERIFICATION_RUN = "facebook-export-refresh-v1"
 ATTEMPT = re.compile(r"[A-Za-z0-9_-]{16,64}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 TOKEN_HASH = re.compile(r"[0-9a-f]{64}")

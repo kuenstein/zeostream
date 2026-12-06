@@ -41,6 +41,7 @@ All POST requests require Authorization: Bearer <VIDEO_PROCESSOR_API_KEY> and a 
 | /jobs | job_id; state, safe errors, retry counters, temporary clip URL after completion. |
 | /preflight | job_id, episode, optional duration; source auth plus actual media checks without using a retry. HLS includes a segment. |
 | /retry | job_id, episode, optional export settings; failed job with remaining budget only, maximum three ordinary retries. |
+| /refresh | Exact staging test job only; recreates an expired, previously completed 720p episode-1 clip once when the native refresh-export mode is explicitly enabled. Preserves retry/recovery counters and rejects any publication reservation. |
 | /recover | Exact existing test job only, exhausted retries, successful preflight, confirm: recover_test_job; one recovery allowance. |
 | /published | Always rejects publishing. |
 
@@ -54,7 +55,7 @@ staging_verify.py starts beside the web process but is disabled by default. It u
 
 | Variable | Value |
 | --- | --- |
-| AUTOMATION_STAGING_VERIFY_MODE | preflight or explicitly recover-export. |
+| AUTOMATION_STAGING_VERIFY_MODE | preflight, explicitly recover-export, or explicitly refresh-export. |
 | AUTOMATION_STAGING_VERIFY_RUN_ID | Fresh bounded identifier for the authorized run. |
 | AUTOMATION_STAGING_VERIFY_JOB_ID | Existing test job edeff7bd27151a611bc44fa9314ccf93. |
 
@@ -63,6 +64,8 @@ preflight reads job status and checks media without changing counters. recover-e
 Persistent one-shot records and a per-job lock prevent restarts or overlapping processes from replaying mutations. A changed run ID is an explicit new operation. Only sanitized results reach logs and verification reports. Clear the mode after verification; do not leave an export test armed for later deployments.
 
 Verification failure is recorded in the structured report; the background verifier does not stop the API server. Assess the report status separately from Railway deployment health.
+
+`refresh-export` handles a verified clip that expired before its first authorized upload. After preflight it can request one regeneration of the same expired job, then validates the new MP4 and public download. The separate `refreshes` counter never resets retry or recovery history. Failed refreshes do not receive another allowance. The first Facebook handoff requires the successful `facebook-export-refresh-v1` verification report; keep the handoff unset until that report exists, and disable the verifier before preparing it.
 
 ## Supervised Facebook handoff
 
