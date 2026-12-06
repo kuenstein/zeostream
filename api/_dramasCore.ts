@@ -1692,6 +1692,9 @@ export async function handleDramasApiRequest(
   }
 
   if (action === 'automation-source') {
+    // Fixed diagnostic marker distinguishes our auth response from deployment protection.
+    // Never include keys, signed media URLs, or request headers in diagnostics.
+    res.setHeader('X-ZeoStream-Automation', 'source-v1');
     const secret = process.env.ZEOSTREAM_MEDIA_SERVICE_KEY || '';
     const actual = Buffer.from(req.headers.authorization || '');
     const expected = Buffer.from('Bearer ' + secret);
@@ -1852,6 +1855,7 @@ export async function handleDramasApiRequest(
   }
 
   if (action === 'proxy') {
+    res.setHeader('X-ZeoStream-Automation', 'proxy-v1');
     const token = asString(searchParams.get('t'));
     const verified = verifyProxyToken(token);
     if (!verified) {
@@ -1997,3 +2001,4 @@ export async function handleDramasApiRequest(
 
   sendJson(res, 404, { success: false, message: 'Drama API route not found.' });
 }
+

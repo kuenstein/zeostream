@@ -1,12 +1,68 @@
-# ZeoStream automation worker (development)
-Not production-ready. Run one process and one replica with a persistent volume at /data (writable by UID 10001). Terminate HTTPS at a trusted reverse proxy. Disable access logging of clip tokens.
+# ZeoStream automation worker — staging
+
+The worker retrieves an explicitly approved episode, renders a vertical MP4, and serves a temporary signed download. **Facebook publishing is disabled in code:** POST /published returns publishing_disabled, and job responses report publish_allowed: false. No Facebook upload is performed.
+
+Deploy only feature/facebook-auto-publisher to Railway staging. Keep one Gunicorn process and one replica because the queue is in-process and job reservations use SQLite. Mount /data, writable by UID 10001. The container initializes permissions before dropping privileges. Leave access logs containing signed clip paths disabled.
+
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| AUTOMATION_DATA_DIR | Persistent root, /data in the container. |
+| VIDEO_PROCESSOR_API_KEY | Worker API bearer credential, at least 32 characters. |
+| VIDEO_PUBLIC_BASE_URL | This worker's public HTTPS origin. |
+| ZEOSTREAM_MEDIA_ORIGIN | The feature branch Vercel Preview HTTPS origin, without path/query. |
+| ZEOSTREAM_MEDIA_SERVICE_KEY | Separate random credential, identical on Railway and Vercel Preview. |
+| VERCEL_AUTOMATION_BYPASS_SECRET | Configured Protection Bypass for Automation token for protected Preview. |
+| AUTOMATION_APPROVED_CATALOG | Approved catalog JSON, also configured on Vercel Preview. |
+
+An approved entry includes approved: true, drama_id, integer episode, title, and watch_url; description is optional. A /data/approved.json file overrides the environment catalog. Both worker and source API require that exact episode to be approved. A file entry can instead name an authorized local file under /data/approved.
+
+Vercel environment changes require a fresh Preview deployment; branch-specific values can override general Preview values. Never store credentials in Git. The media bearer credential is sent only to the configured origin's automation-source API. The Vercel bypass header accompanies source and signed proxy requests to that origin. Redirects are rejected.
+
+The optional Vercel automation gateway stays separately controlled by AUTOMATION_ENABLED=false. Staging verification calls the worker directly and does not require enabling the gateway or a publishing Zap.
+
+## Retrieval, rendering, and cleanup
+
+Inputs: MP4 and unencrypted HLS with MPEG-TS segments. HLS resolves a supported master variant under strict path, depth, byte, segment, and elapsed-time limits. Encryption/key tags, fMP4 maps, byte ranges, separate media renditions, discontinuities, and partial segments fail closed. External media references cannot escape the signed ZeoStream proxy.
+
+Exports support 15–90 seconds at 720p or 1080p: H.264 video, AAC when audio exists, fitted/padded to 9:16. FFprobe checks dimensions/codec/duration, and FFmpeg decodes the result before completion. Temporary retrieval/render files are removed on success and failure. Signed outputs expire after one hour; periodic cleanup removes expired files while preserving job reservations.
+
+## Authenticated endpoints
+
+All POST requests require Authorization: Bearer <VIDEO_PROCESSOR_API_KEY> and a JSON object. Do not put credentials in query strings or logs.
+
+| Endpoint | Behavior |
+| --- | --- |
+| /next-drama | Empty object; next approved, unreserved drama. |
+| /export | drama_id, episode, optional duration/resolution; reserves and queues one job. |
+| /jobs | job_id; state, safe errors, retry counters, temporary clip URL after completion. |
+| /preflight | job_id, episode, optional duration; source auth plus actual media checks without using a retry. HLS includes a segment. |
+| /retry | job_id, episode, optional export settings; failed job with remaining budget only, maximum three ordinary retries. |
+| /recover | Exact existing test job only, exhausted retries, successful preflight, confirm: recover_test_job; one recovery allowance. |
+| /published | Always rejects publishing. |
+
+Recovery preserves the original job and drama reservation. An atomic guarded update permits only one recovery allowance. Inspect retries_used, retries_remaining, and recovery_used together; recovery_used records the extra allowance.
+
+Failures contain a fixed error_code and safe diagnostics: request hop, numeric HTTP status, response category, recognized application error, redirect category, and configuration presence/format booleans. Raw bodies, credentials, signed URLs, arbitrary headers, and redirect destinations are excluded. Fixed X-ZeoStream-Automation source-v1/proxy-v1 markers distinguish application responses from deployment protection.
+
+## Railway-native verification
+
+staging_verify.py starts beside the web process but is disabled by default. It uses the existing worker key over loopback; no credential is relayed through an external testing service. It requires the exact existing Railway staging environment and these settings:
+
+| Variable | Value |
+| --- | --- |
+| AUTOMATION_STAGING_VERIFY_MODE | preflight or explicitly recover-export. |
+| AUTOMATION_STAGING_VERIFY_RUN_ID | Fresh bounded identifier for the authorized run. |
+| AUTOMATION_STAGING_VERIFY_JOB_ID | Existing test job edeff7bd27151a611bc44fa9314ccf93. |
+
+preflight reads job status and checks media without changing counters. recover-export requires passing preflight, then uses the existing HTTP recovery/retry guards at most once, polls the same job, and validates the MP4 and signed public download. The runner never imports the web service or writes job rows directly.
+
+Persistent one-shot records and a per-job lock prevent restarts or overlapping processes from replaying mutations. A changed run ID is an explicit new operation. Only sanitized results reach logs and verification reports. Clear the mode after verification; do not leave an export test armed for later deployments.
+
+## Release checks
+
 Build: docker build -t zeostream-worker workers/automation
-Required worker environment: VIDEO_PROCESSOR_API_KEY (random secret of at least 32 characters), VIDEO_PUBLIC_BASE_URL (public HTTPS worker origin), AUTOMATION_DATA_DIR=/data.
-Place authorized local source files under /data/approved. Create /data/approved.json with entries such as:
-```json
-[{"approved":true,"drama_id":"test","episode":1,"title":"Authorized test","description":"Test clip","watch_url":"https://www.zeoz.me/","file":"test.mp4"}]
-```
-Gateway environment: ZEOSTREAM_AUTOMATION_API_KEY (separate random secret), VIDEO_PROCESSOR_URL (worker HTTPS origin), VIDEO_PROCESSOR_API_KEY (same as worker), AUTOMATION_ENABLED=false.
-Once deployed to a test environment, enable the gateway there only. Authenticate all gateway requests with Bearer ZEOSTREAM_AUTOMATION_API_KEY.
-GET /api/automation/status; POST /api/automation/next-drama with {}; POST /api/automation/export with drama_id, episode, duration, resolution; POST /api/automation/jobs with job_id. Test completed clip retrieval before configuring Facebook. POST /api/automation/published with job_id and facebook_post_id only after confirmed upload.
-Limitations: local approved sources only; no automatic catalog ingestion, cleanup, retry recovery, or distributed queue. Failed reservations require manual reconciliation. Do not run multiple replicas. Do not enable production publishing before testing.
+
+The Docker build runs python -m unittest -v after installing dependencies and fails before release on a regression. Tests use synthetic credentials/media and cover real FFmpeg HLS-to-MP4 rendering, auth, retry/recovery guards, redaction, and cleanup. Build success is distinct from a successful approved-drama export: inspect the Railway-native runtime result too.
+
