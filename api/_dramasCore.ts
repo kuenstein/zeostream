@@ -1709,9 +1709,9 @@ export async function handleDramasApiRequest(
       }
       const playback = await fetchEpisodeStreamNormalized(id, String(ep), 'en');
       if (!playback.playable || playback.locked) { sendJson(res, 404, { error: 'not_playable' }); return; }
-      const stream = playback.streams.find(s => s.format === 'mp4');
-      if (!stream) { sendJson(res, 422, { error: 'direct_mp4_required' }); return; }
-      sendJson(res, 200, { proxy_path: stream.proxyUrl }, 'private, no-store');
+      const stream = playback.streams.find(s => s.format === 'mp4') || playback.streams.find(s => s.format === 'hls');
+      if (!stream) { sendJson(res, 422, { error: 'supported_stream_required' }); return; }
+      sendJson(res, 200, { proxy_path: stream.proxyUrl, format: stream.format }, 'private, no-store');
     } catch { sendJson(res, 502, { error: 'source_unavailable' }); }
     return;
   }
