@@ -1,6 +1,6 @@
 # ZeoStream automation worker — staging
 
-The worker retrieves an explicitly approved episode, renders a vertical MP4, and serves a temporary signed download. **Facebook publishing is disabled in code:** POST /published returns publishing_disabled, and job responses report publish_allowed: false. No Facebook upload is performed.
+The worker retrieves an explicitly approved episode, renders a vertical MP4, and serves a temporary signed download. **Unattended Facebook publishing remains disabled:** POST /published returns publishing_disabled, and job responses report publish_allowed: false. A separately authorized, single-job media handoff can support one supervised Facebook upload through the connected Facebook Pages action. The worker itself never calls Facebook.
 
 Deploy only feature/facebook-auto-publisher to Railway staging. Keep one Gunicorn process and one replica because the queue is in-process and job reservations use SQLite. Mount /data, writable by UID 10001. The container initializes permissions before dropping privileges. Leave access logs containing signed clip paths disabled.
 
@@ -63,6 +63,16 @@ preflight reads job status and checks media without changing counters. recover-e
 Persistent one-shot records and a per-job lock prevent restarts or overlapping processes from replaying mutations. A changed run ID is an explicit new operation. Only sanitized results reach logs and verification reports. Clear the mode after verification; do not leave an export test armed for later deployments.
 
 Verification failure is recorded in the structured report; the background verifier does not stop the API server. Assess the report status separately from Railway deployment health.
+
+## Supervised Facebook handoff
+
+`AUTOMATION_FACEBOOK_HANDOFF` is an optional JSON control applied by the worker at startup. It is disabled when absent. It is restricted to the existing staging environment, the verified test job, and the selected Zeo Page. This is independent of the export verifier; leave `AUTOMATION_STAGING_VERIFY_MODE=disabled`.
+
+`prepare` requires `job_id`, `page_id`, a fresh `attempt_id`, the SHA-256 hash of a fresh random media token (`token_sha256`), and an absolute Unix `expires`. The grant lasts no more than 30 minutes and cannot outlive the original clip. It requires the successful export verification report and the existing completed file. It cannot render, recover, or retry any job. The database permanently reserves one publication attempt for this job, including when an external upload result is uncertain. Reapplying identical preparation after a restart does not create another attempt.
+
+Give the connected Facebook Pages video action only `https://<worker>/facebook-handoff/<attempt_id>/<media-token>.mp4`. This URL allows repeated GET, HEAD, and Range reads of the one MP4 until its deadline. It grants no worker control access. Keep the raw token out of configuration, source control, diagnostics, and access logs. Do not send the worker API key through Zapier.
+
+Invoke the Facebook video action once for the reserved Page, then inspect the Page to confirm the returned video. Record that actual receipt using `action: record` with the same job, Page, and attempt plus `video_id` and optional `post_id`. Identical receipts are idempotent; conflicting receipts are rejected. A timeout or ambiguous upload response must be reconciled against Facebook before any further action; never automatically upload again. `cancel` revokes the media grant while preserving its reservation. Recording a successful post preserves the original drama reservation and does not activate any recurring workflow.
 
 ## Release checks
 

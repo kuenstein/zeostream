@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg gosu && 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY render.py media.py service.py staging_verify.py test_*.py ./
+COPY render.py media.py service.py staging_verify.py facebook_handoff.py test_*.py ./
 # Fail the build before a release if auth, recovery, cleanup or HLS export regresses.
 RUN python -m unittest -v
 RUN useradd --uid 10001 --create-home worker && mkdir /data && chown worker:worker /data

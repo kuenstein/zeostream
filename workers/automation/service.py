@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, request, jsonify, send_from_directory
 from render import render
 from media import MediaError, retrieve
+import facebook_handoff
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16384
@@ -33,6 +34,20 @@ with db() as c:
     if "recovered" not in {r[1] for r in c.execute("PRAGMA table_info(jobs)")}:
         c.execute("ALTER TABLE jobs ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0")
     c.execute("UPDATE jobs SET state='failed' WHERE state IN ('queued','processing')")
+    facebook_handoff.init_schema(c)
+
+# This narrowly scoped, operator-configured handoff never performs a Facebook
+# request or exposes a control credential. Repeated startup cannot reserve a
+# second publishing attempt for the same job.
+try:
+    handoff_report = facebook_handoff.apply_control(db, output, os.environ)
+    if handoff_report and handoff_report.get("status") != "disabled":
+        print(json.dumps({"event": "facebook_handoff", **handoff_report}, sort_keys=True), flush=True)
+except facebook_handoff.HandoffError as exc:
+    print(json.dumps({"event": "facebook_handoff", "status": "failed", "error_code": exc.code}), flush=True)
+except Exception:
+    # Configuration and request details can contain media capabilities.
+    print(json.dumps({"event": "facebook_handoff", "status": "failed", "error_code": "handoff_internal_error"}), flush=True)
 
 def catalog():
     path = root / "approved.json"
@@ -186,6 +201,12 @@ def api(action):
                     status = "expired"
                 else:
                     data.update(video_url=f"{base}/clips/{row['id']}/{row['token']}",publish_allowed=False)
+            publication = c.execute(
+                "SELECT page_id,attempt_id,state,video_id,post_id,expires "
+                "FROM facebook_publications WHERE job_id=?", (row["id"],),
+            ).fetchone()
+            if publication:
+                data["facebook_publication"] = dict(publication)
             return jsonify(job_id=row["id"], status=status, data=data, **counters)
         if action == "published":
             return jsonify(error="publishing_disabled"), 403
@@ -202,4 +223,16 @@ def clip(job,token):
     if not row or not row["token"] or row["expires"] <= time.time() or not hmac.compare_digest(row["token"],token):
         return jsonify(error="not_found"),404
     return send_from_directory(output,job+".mp4",mimetype="video/mp4",conditional=True)
+
+
+@app.get("/facebook-handoff/<attempt>/<token>.mp4")
+def facebook_clip(attempt, token):
+    path = facebook_handoff.resolve_media(db, output, attempt, token)
+    if path is None:
+        return jsonify(error="not_found"), 404
+    response = send_from_directory(output, path.name, mimetype="video/mp4", conditional=True)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 

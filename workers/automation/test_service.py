@@ -56,6 +56,7 @@ class WorkerApiTests(unittest.TestCase):
         self.client = service.app.test_client()
         self.headers = {"Authorization": "Bearer " + TEST_KEY}
         with service.db() as connection:
+            connection.execute("DELETE FROM facebook_publications")
             connection.execute("DELETE FROM jobs")
         for path in service.output.glob("*.mp4"):
             path.unlink()
@@ -244,6 +245,31 @@ class WorkerApiTests(unittest.TestCase):
         self.assertEqual(self.row()["state"], "failed")
         self.assertFalse(clip.exists())
         self.assertEqual({path.name for path in service.root.iterdir()}, before)
+
+    def test_handoff_media_supports_public_head_get_and_range(self):
+        clip = service.output / (TEST_JOB + ".mp4")
+        clip.write_bytes(b"synthetic-video-bytes")
+        route = "/facebook-handoff/synthetic-attempt/" + "x" * 43 + ".mp4"
+        with mock.patch.object(service.facebook_handoff, "resolve_media", return_value=clip):
+            for method, headers, status, body in (
+                ("GET", {}, 200, b"synthetic-video-bytes"),
+                ("HEAD", {}, 200, b""),
+                ("GET", {"Range": "bytes=0-3"}, 206, b"synt"),
+            ):
+                with self.subTest(method=method, range=bool(headers)):
+                    response = self.client.open(route, method=method, headers=headers)
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.data, body)
+                    self.assertEqual(response.mimetype, "video/mp4")
+                    self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+                    self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+            self.assertEqual(self.client.post(route, json={}).status_code, 405)
+
+    def test_handoff_route_rejects_invalid_grant(self):
+        with mock.patch.object(service.facebook_handoff, "resolve_media", return_value=None):
+            response = self.client.get("/facebook-handoff/invalid/invalid.mp4")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json, {"error": "not_found"})
 
 
 if __name__ == "__main__":
